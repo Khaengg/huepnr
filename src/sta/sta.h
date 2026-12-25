@@ -64,6 +64,9 @@ struct Corner {
   }
 };
 
+// Load of a wire as its driver sees it: c1 at the driver and c2 behind a resistance; c is the sum.
+struct PiLoad { double c = 0, c1 = 0, r = 0, c2 = 0; };
+
 struct PathPoint {
   int pin = -1;
   int rf = RISE;
@@ -175,6 +178,8 @@ class Sta {
   // --- delay calculation helpers for the optimizer (corner 0 unless stated)
   // Delay and output slew of one arc type through a cell for a given load.
   void gateDelay(const LibCell& c, const LibArc& a, int rfOut, double inSlew, double load, double& delay, double& slew) const;
+  // The same with a wire behind the cell. The tables are read at the effective capacitance.
+  void gateDelay(const LibCell& c, const LibArc& a, int rfOut, double inSlew, const PiLoad& load, double span, double& delay, double& slew) const;
   // The cell given for an input port with set_driving_cell, or nullptr.
   const LibCell* drivingCell(int pin, int& outPort, double& inSlew) const;
   // Worst delay over the arcs into the output port.

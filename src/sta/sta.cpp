@@ -661,6 +661,19 @@ static double ceffOf(double c1, double r, double c2, double T) {
   return c1 + c2 * (1 - (1 - std::exp(-x)) / x);
 }
 
+void Sta::gateDelay(const LibCell& lc, const LibArc& a, int rfOut, double inSlew, const PiLoad& w, double span, double& delay, double& slew) const {
+  double load = w.c;
+  if (w.r * w.c2 > 0)
+    for (int it = 0; it < 3; it++) {
+      gateDelay(lc, a, rfOut, inSlew, load, delay, slew);
+      const double next = ceffOf(w.c1, w.r, w.c2, std::max(slew * span, 1e-6));
+      const bool settled = std::fabs(next - load) < 1e-3 * load;
+      load = next;
+      if (settled) break;
+    }
+  gateDelay(lc, a, rfOut, inSlew, load, delay, slew);
+}
+
 double Sta::cellDelay(const LibCell& c, int outPort, double inSlew, double load, double* outSlew, int fromPort) const {
   double d = 0, s = 0;
   for (int ai : c.arcsTo[outPort]) {
@@ -872,21 +885,7 @@ void Sta::computeDriver(int ci, int pin) {
         for (int mm = 0; mm < 2; mm++) {
           double s = uIdeal ? (ick ? ick->slew[mm][ri] : 0) : C.slew[u][mm][ri];
           if (s != lastS) {
-            double load = 0;
-            if (nc) {
-              load = nc->c[ro];
-              double tau = nc->r[ro] * nc->c2[ro];
-              if (tau > 0) {
-                double d0, s0;
-                for (int it = 0; it < 3; it++) {
-                  gateDelay(*lc, a, ro, s, load, d0, s0);
-                  double nl = ceffOf(nc->c1[ro], nc->r[ro], nc->c2[ro], std::max(s0 * span, 1e-6));
-                  if (std::fabs(nl - load) < 1e-3 * load) { load = nl; break; }
-                  load = nl;
-                }
-              }
-            }
-            gateDelay(*lc, a, ro, s, load, lastD, lastO);
+            gateDelay(*lc, a, ro, s, nc ? PiLoad{nc->c[ro], nc->c1[ro], nc->r[ro], nc->c2[ro]} : PiLoad(), span, lastD, lastO);
             lastS = s;
           }
           ad.d[mm][ri][ro] = (float)lastD;

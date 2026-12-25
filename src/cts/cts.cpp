@@ -115,7 +115,7 @@ ClockTree::Load ClockTree::loadOf(const std::vector<int>& v, Point from, std::ve
   Load L;
   std::vector<Point> p = {from};
   for (int i : v) p.push_back(nodes_[i].at);
-  SteinerTree t = steinerTree(p, 0.2);
+  SteinerTree t = steinerTree(p);
   std::vector<int> ord = t.topoOrder();
   const WireRc& w = sta_.par.clock;
   double um = 1.0 / db_.tech.dbu;
@@ -124,8 +124,9 @@ ClockTree::Load ClockTree::loadOf(const std::vector<int>& v, Point from, std::ve
   std::vector<double> len(t.pts.size(), 0);
   for (int k : ord) if (t.parent[k] >= 0) {
     len[k] = manhattan(t.pts[k], t.pts[t.parent[k]]) * um;
-    c[k] += len[k] * w.c / 2;
-    c[t.parent[k]] += len[k] * w.c / 2;
+    const double half = 0.5 * len[k] * w.c * sta_.par.crowd.factor(t.pts[k], t.pts[t.parent[k]]);
+    c[k] += half;
+    c[t.parent[k]] += half;
   }
   std::vector<double> d = c;
   for (size_t i = ord.size(); i-- > 0;) if (t.parent[ord[i]] >= 0) d[t.parent[ord[i]]] += d[ord[i]];
@@ -301,11 +302,9 @@ std::vector<int> ClockTree::grow(int net, std::vector<int> cur, std::vector<int>
       C = cluster(cur, 24, 0.9 * big.maxLoad, std::min(reach, 40 * diam));
     }
     bool stuck = C.size() == cur.size() && cur.size() > 1 && level > 0;
-    // Buffers of a level get similar delays: the slowest cluster sets the target.
     struct Choice { int buf; double lat, latMin, cap; };
     std::vector<std::vector<Choice>> opt(C.size());
     std::vector<Point> at(C.size());
-    double target = 0;
     Point mid = centre(cur);
     for (size_t k = 0; k < C.size(); k++) {
       at[k] = centre(C[k]);
@@ -316,25 +315,37 @@ std::vector<int> ClockTree::grow(int net, std::vector<int> cur, std::vector<int>
         at[k] = Point((int)(at[k].x + f * (mid.x - at[k].x)), (int)(at[k].y + f * (mid.y - at[k].y)));
       }
       Load L = loadOf(C[k], at[k]);
-      double tail = 2.2 / sta_.slewSpan() * L.elmore, best = 1e30;
+      double tail = 2.2 / sta_.slewSpan() * L.elmore;
       for (int pass = 0; pass < 2 && opt[k].empty(); pass++)
         for (size_t b = 0; b < bufs_.size(); b++) {
           double s, d = bufs_[b].delay(sta_, L.cap, slew_, &s), mc = bufs_[b].lc->ports[bufs_[b].lc->bufOut].maxCap;
           bool ok = (mc <= 0 || L.cap <= mc) && std::sqrt(s * s + tail * tail) <= slew_;
           if (!ok && (pass == 0 || b + 1 != bufs_.size())) continue;
           opt[k].push_back({(int)b, L.lat + d, L.latMin + d, L.cap});
-          best = std::min(best, L.lat + d);
         }
-      target = std::max(target, best);
     }
+    // All buffers of a level should have the same latency. The sizes only come in steps, so try every
+    // latency that some buffer reaches exactly and see how far the others stay away from it.
+    auto closest = [&](size_t k, double t) {
+      const Choice* p = nullptr;
+      double least = 1e30;
+      for (auto& c : opt[k]) {
+        const double off = std::fabs(0.5 * (c.lat + c.latMin) - t) / stage_ + 0.02 * bufs_[c.buf].area / bufs_[0].area;
+        if (off < least) { least = off; p = &c; }
+      }
+      return p;
+    };
+    double target = 0, least = 1e30;
+    for (auto& v : opt)
+      for (auto& c : v) {
+        const double t = 0.5 * (c.lat + c.latMin);
+        double off = 0;
+        for (size_t k = 0; k < C.size(); k++) { const Choice* p = closest(k, t); off = std::max({off, p->lat - t, t - p->latMin}); }
+        if (2 * off + 0.5 * t < least) { least = 2 * off + 0.5 * t; target = t; }
+      }
     std::vector<int> next;
     for (size_t k = 0; k < C.size(); k++) {
-      const Choice* p = nullptr;
-      double bc = 1e30;
-      for (auto& c : opt[k]) {
-        double off = std::fabs(0.5 * (c.lat + c.latMin) - target) / stage_ + 0.02 * bufs_[c.buf].area / bufs_[0].area;
-        if (off < bc) { bc = off; p = &c; }
-      }
+      const Choice* p = closest(k, target);
       Node n;
       n.buf = p->buf;
       n.at = at[k];
@@ -353,33 +364,9 @@ std::vector<int> ClockTree::grow(int net, std::vector<int> cur, std::vector<int>
   }
   if (o.rootBuffer >= 0 && !dc && cur.size() == 1 && nodes_[cur[0]].buf >= 0)
     for (size_t b = 0; b < bufs_.size(); b++) if (bufs_[b].macro == o.rootBuffer) nodes_[cur[0]].buf = (int)b;
+  if (!dc && cur.size() == 1 && nodes_[cur[0]].buf >= 0 && sourceBuffer(net, cur)) level++;
   levels = level;
   return cur;
-}
-
-// Arrival times at the sinks with real slews, from the driver of the net downwards.
-void ClockTree::evaluate(int net, const std::vector<int>& top, double& lo, double& hi, double& cap) const {
-  const int drv = db_.netDriver(net), di = db_.pins[drv].inst;
-  const LibCell* dc = di >= 0 ? sta_.cell(di) : nullptr;
-  const int dp = dc ? sta_.portOfPin(drv) : -1;
-  lo = 1e30; hi = -1e30; cap = 0;
-  struct Job { const std::vector<int>* kids; Point at; const Buf* buf; double t, slew; };
-  std::vector<Job> st = {{&top, db_.pinLoc(drv), nullptr, 0, dc ? slew_ : 0.0}};
-  const double tail = 2.2 / sta_.slewSpan();
-  while (!st.empty()) {
-    Job j = st.back();
-    st.pop_back();
-    std::vector<double> el;
-    Load L = loadOf(*j.kids, j.at, &el);
-    cap += L.cap;
-    double s = j.slew, d = j.buf ? j.buf->delay(sta_, L.cap, j.slew, &s) : dc && dp >= 0 ? sta_.cellDelay(*dc, dp, j.slew, L.cap, &s) : 0;
-    for (size_t k = 0; k < j.kids->size(); k++) {
-      const Node& n = nodes_[(*j.kids)[k]];
-      double t = j.t + d + 0.9 * el[k];
-      if (n.buf < 0) { lo = std::min(lo, t + n.latMin); hi = std::max(hi, t + n.lat); continue; }
-      st.push_back({&n.kids, n.at, &bufs_[n.buf], t, std::sqrt(s * s + tail * tail * el[k] * el[k])});
-    }
-  }
 }
 
 void ClockTree::buildNet(int net, const CtsOptions& o) {
@@ -430,7 +417,7 @@ void ClockTree::buildNet(int net, const CtsOptions& o) {
   const std::vector<Node> sinks = nodes_;
   std::vector<Node> bestNodes;
   std::vector<int> bestTop;
-  double bestCost = 1e30, keepLo = 0, keepHi = 0;
+  double bestCost = 1e30, bestSlew = base_;
   int bestLevels = 0;
   for (double f : {1.0, 1.4, 1.9, 2.6, 3.5}) {
     if (o.maxSlew > 0 && f > 1) break;
@@ -441,14 +428,17 @@ void ClockTree::buildNet(int net, const CtsOptions& o) {
     for (size_t i = 0; i < nodes_.size(); i++) (nodes_[i].lat > 0.5 * stage_ ? wait : cur).push_back((int)i);
     int lv = 0;
     std::vector<int> top = grow(net, cur, wait, o, lv);
-    double lo, hi, cap;
-    evaluate(net, top, lo, hi, cap);
+    double lo, hi, cap = 0;
+    open(net, top);
+    timeTree(lo, hi);
+    for (auto& w : wire_) cap += w.pi.c;
+    close();
     double cost = hi + 2 * (hi - lo) + 0.25 * stageRef_ * cap / std::max(1e-9, sinkCap);
-    if (cost < bestCost) { bestCost = cost; bestNodes = nodes_; bestTop = top; bestLevels = lv; keepLo = lo; keepHi = hi; }
+    if (cost < bestCost) { bestCost = cost; bestNodes = nodes_; bestTop = top; bestLevels = lv; bestSlew = f * base_; }
   }
   nodes_ = bestNodes;
-  netLat_[net] = keepHi;
-  netLatMin_[net] = keepLo;
+  setSlew(bestSlew);
+  balance(net, bestTop);
   levels_ = std::max(levels_, bestLevels);
   if (bestLevels > 0) treeNets_++;
   insert(net, bestTop);

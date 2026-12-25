@@ -43,7 +43,12 @@ to a pi model and to an effective capacitance, because a driver does not see the
 resistive wire at once. Wire delay and slew at the loads come from the moments of the tree.
 
 **Checks.** Setup, hold, recovery, removal, clock gating checks of integrated clock gating cells, output
-delays, max/min delay, minimum pulse width and period, slew, capacitance and fanout.
+delays, max/min delay, and the limits for slew, capacitance and fanout.
+
+**Corners.** Several libraries can be loaded as corners (`define_corners`, `read_liberty -corner`). Every
+slack is then the worst over the corners, and `report_checks -corner` shows one of them. They share
+one set of parasitics. The optimizers estimate with the first corner and accept a change only after
+looking at the exact slack, so load the slowest library first.
 
 **Power** (`power.cpp`). Toggle rates and probabilities are propagated through the cell functions; internal
 power comes from the Liberty tables. Activity of the inputs is an assumption, set with
@@ -134,12 +139,15 @@ Up to 24 nets that do not share a tile are routed at the same time without seein
 are compared afterwards, and a net that clashes goes first in the next round. This keeps the result
 independent of the number of threads.
 
-**Rules:** width, spacing tables, end-of-line spacing, minimum area, minimum enclosed area, cut spacing,
-minimum step as far as vias and jogs can create it, off-track pin access.
+**Rules:** width, spacing by width and parallel run length, notches, cut spacing, minimum area and minimum
+enclosed area. Pins that lie off the tracks are reached with short extra wires. When a technology LEF has
+rules that the router does not check, such as end-of-line spacing or minimum step, a warning names
+them as the file is read.
 
 **Antennas** (`antenna.cpp`). During manufacturing a long wire that is not yet connected to a diffusion can
-collect charge and damage a gate. The checker computes the area and side ratios of every layer
-from the LEF data; `repair_antennas` adds diodes next to the pins at risk and routes only these nets again.
+collect charge and damage a gate. The checker follows the order in which the layers are made and compares
+the area (or side area) of the metal and cuts of each layer with the connected gate area, using the ratios
+in the LEF. `repair_antennas` adds diodes next to the pins at risk and routes only these nets again.
 
 ## Extraction (`rcx/`)
 
@@ -160,14 +168,14 @@ Know these before you trust a result:
 
 | Area | What is missing |
 |---|---|
-| Libraries | NLDM only (no CCS or ECSM). One corner at a time with one set of extraction rules |
+| Libraries | NLDM only (no CCS or ECSM). Library corners share one set of parasitics |
 | Variation | flat early/late derates for the whole design, with CRPR. No AOCV, POCV or LVF, no derates on single cells |
 | Signal integrity | none: no crosstalk delay, no glitch |
-| Clocks | latches do not borrow time. No gating check is inferred on plain AND/OR gates. No data-to-data checks |
+| Clocks | latches do not borrow time. No gating check is inferred on plain AND/OR gates. No checks of pulse width, clock period or data against data |
 | Placement | standard cells of one row height only. Macros are placed by you with `place_macro` |
 | Power grid | no grid inside macros; their power pins connect to straps that cross them |
 | Optimization | no logic restructuring, no cell cloning, no useful skew |
-| Routing rules | the rules of the two platforms here; no multi-patterning, no non-default rules |
+| Routing rules | the rules of the two platforms here (see above); no end-of-line or minimum step rules, no multi-patterning, no non-default rules, no metal fill |
 | IR drop | static only, currents from estimated activity |
 | Sign-off | none. Use the foundry's decks and sign-off tools before you manufacture anything |
 

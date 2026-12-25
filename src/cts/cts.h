@@ -5,6 +5,7 @@
 // next level. All registers therefore see the same number of buffers. Gated branches are built
 // first and join their parent at the level where the latencies match.
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 
@@ -57,7 +58,16 @@ class ClockTree {
   std::vector<std::vector<int>> cluster(const std::vector<int>& items, int maxN, double maxCap, double maxDiam);
   Load loadOf(const std::vector<int>& items, Point from, std::vector<double>* elmore = nullptr) const;
   std::vector<int> grow(int net, std::vector<int> cur, std::vector<int> wait, const CtsOptions& o, int& levels);
-  void evaluate(int net, const std::vector<int>& top, double& lo, double& hi, double& cap) const;
+  // Timing of the tree in nodes_, see balance.cpp.
+  struct Wire { PiLoad pi; std::vector<double> elmore; };  // behind one driver, elmore per kid
+  Wire wireOf(const std::vector<int>& kids, Point from) const;
+  double drive(const LibCell& lc, int port, const PiLoad& w, const double in[2], double out[2]) const;
+  double sourceDelay(int net, const PiLoad& w, double out[2]) const;
+  void open(int net, const std::vector<int>& top);
+  std::vector<int> close();
+  bool timeTree(double& lo, double& hi);
+  bool sourceBuffer(int net, std::vector<int>& top);
+  void balance(int net, std::vector<int>& top);
   Point centre(const std::vector<int>& items) const;
   void insert(int net, const std::vector<int>& top);
 
@@ -65,6 +75,10 @@ class ClockTree {
   Sta& sta_;
   std::vector<Buf> bufs_;
   std::vector<Node> nodes_;
+  std::vector<Wire> wire_;                    // per node, while a tree is timed
+  std::vector<std::array<double, 2>> seen_;   // first and last register behind a node
+  int net_ = -1, src_ = -1;                   // the net and the node of its source
+  double span_ = 1;
   double slew_ = 0;       // slew target
   double base_ = 0;       // slew of the stage with the least delay per effort
   double stage_ = 0;      // typical delay of one buffer stage
