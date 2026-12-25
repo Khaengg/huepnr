@@ -150,6 +150,8 @@ finally spread out. Violations that remain are found by an exact check of the fi
 At first only the lowest three routed layers may step sideways to the next track; above them a wire changes
 the track through the layer below or above. That fails where two cuts on neighbouring tracks are too close
 to each other. When the number of violations has not fallen for a few rounds, every layer may step sideways.
+If that does not help either, the routes of the best round come back, the prices start from zero, and only the
+nets with violations are routed again.
 
 Up to 24 nets that do not share a tile are routed at the same time without seeing each other. Their shapes
 are compared afterwards, and a net that clashes goes first in the next round. This keeps the result

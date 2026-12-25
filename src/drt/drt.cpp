@@ -47,6 +47,8 @@ const float kConfGrowth = 1.05f, kPastGrowth = 0.1f;
 // After this many rounds without progress wires may change the track on every level. Where two cuts on
 // neighbouring tracks are too close, a wire has no other way to the next track.
 const int kStallJogs = 4;
+// After this many the routes of the best round come back, at most this often in a row.
+const int kStallBack = 6, kBacks = 3;
 // Below this number of violations the nets next to them move as well.
 const int kFewViolations = 200;
 // Price of blocking the entry of another pin, in via costs.
@@ -234,6 +236,7 @@ class DRouter {
   }
   bool shared_ = false;                 // several threads add at the moment
   bool viaClash(const Rect& pad, const Rect& r, const Layer& L, int rw) const;
+  void closeBorder();
   void makeAccess();
   void accessFor(int pin, std::vector<Ap>& out);
   int apMetal(const Ap& a, Rect r[3]) const;
@@ -695,6 +698,21 @@ void DRouter::accessFor(int pin, std::vector<Ap>& out) {
   if (out.size() > 24) {
     std::stable_sort(out.begin(), out.end(), [](const Ap& a, const Ap& b) { return a.cost < b.cost; });
     out.resize(24);
+  }
+}
+
+// Tracks near the edge of the die leave room for a wire, but the pads of a via may be larger.
+void DRouter::closeBorder() {
+  for (int l = lo_; l <= hi_; l++) {
+    if (l < 2 || dv_[l - 1] < 0) continue;
+    const GL& g = G_[l];
+    const ViaDef& v = T_.vias[dv_[l - 1]];
+    Rect pads = v.topBox;
+    pads.merge(v.botBox);
+    for (int t = 0; t < g.nt; t++) for (int c = 0; c < g.nc; c++) {
+      const Point p = g.at(t, c);
+      if (!db_.die.contains(pads.shift(p.x, p.y))) add(C_[g.id(t, c)].v[kFixed], 1);
+    }
   }
 }
 
@@ -1503,6 +1521,7 @@ DrtResult DRouter::run() {
     if (L.isRouting() && L.level >= lo_) for (auto& q : fixed_.s[li]) stampTo(L.level, q.r, kFixed, 1, q.ruleWidth());
     if (L.isCut()) for (auto& q : fixed_.s[li]) stampCut(L.level, q.r, true, 1);
   }
+  closeBorder();
   makeAccess();
   if (eco) {
     std::vector<int> all;
@@ -1519,15 +1538,16 @@ DrtResult DRouter::run() {
   cur = list;
   if (eco) { std::set<int> given(opt_.nets.begin(), opt_.nets.end()); cur.erase(std::remove_if(cur.begin(), cur.end(), [&](int n) { return !given.count(n); }), cur.end()); }
   std::vector<DrcViolation> vio;
-  int best = INT32_MAX, stall = 0;
+  int best = INT32_MAX, stall = 0, backs = 0;
   // Routes of the best round, for the nets that changed since then.
   struct Saved { int n; std::vector<Wire> w; std::vector<WVia> v; std::vector<Patch> p; bool ok; };
   std::vector<Saved> saved;
   std::vector<char> isSaved(nn, 0);
   std::vector<DrcViolation> bestVio;
-  for (int it = 0; it < std::max(1, opt_.iterations); it++) {
-    conf_ = it == 0 && !eco ? kConfFirst : kConfRepair * std::min(10.f, std::pow(kConfGrowth, (float)it));
-    hist_ = it == 0 ? 0.f : kPast * (1 + kPastGrowth * it);
+  int age = 0;  // rounds since the prices started to grow
+  for (int it = 0; it < std::max(1, opt_.iterations); it++, age++) {
+    conf_ = it == 0 && !eco ? kConfFirst : kConfRepair * std::min(10.f, std::pow(kConfGrowth, (float)age));
+    hist_ = age == 0 ? 0.f : kPast * (1 + kPastGrowth * age);
     Timer t1;
     for (int n : cur) if (it > 0 && !isSaved[n]) { const Net& N = db_.nets[n]; isSaved[n] = 1; saved.push_back({n, N.wires, N.vias, N.patches, N.routed}); }
     routeBatch(cur, kGrow, scr);
@@ -1550,11 +1570,29 @@ DrtResult DRouter::run() {
     res.iterations = it + 1;
     if ((int)vio.size() + 1000 * fl < best) {
       best = (int)vio.size() + 1000 * fl;
-      stall = 0;
+      stall = backs = 0;
       for (auto& q : saved) isSaved[q.n] = 0;
       saved.clear();
       bestVio = vio;
-    } else if (++stall > 12) break;
+    } else if (++stall > kStallBack) {
+      if (++backs > kBacks) break;
+      // The prices of the past push more and more nets around. Start again from the best routes, without prices
+      // and with the bad nets alone.
+      for (auto& q : saved) {
+        Net& N = db_.nets[q.n];
+        stampNet(q.n, -1);
+        N.wires = q.w; N.vias = q.v; N.patches = q.p; N.routed = q.ok;
+        stampNet(q.n, 1);
+        isSaved[q.n] = 0;
+      }
+      saved.clear();
+      vio = bestVio;
+      collectRoutes(db_, rs);
+      for (auto& c : C_) c.w[kHistory] = c.v[kHistory] = c.j[kHistory] = 0;
+      std::fill(ap_[kHistory].begin(), ap_[kHistory].end(), 0);
+      stall = 0;
+      age = -1;
+    }
     if (stall >= kStallJogs) jogMax_ = hi_;
     if (best == 0) break;
     if (it + 1 == opt_.iterations) break;
@@ -1566,7 +1604,7 @@ DrtResult DRouter::run() {
     }
     for (int n : list) if (!db_.nets[n].routed) pick.insert(n);
     // Two nets that trade places need room from their neighbours.
-    if ((stall > 0 && stall % 3 == 0) || (int)vio.size() < kFewViolations) for (auto& v : vio) {
+    if (age >= 0 && ((stall > 0 && stall % 3 == 0) || (int)vio.size() < kFewViolations)) for (auto& v : vio) {
       const Layer& L = T_.layers[v.layer];
       for (int l = std::max(1, L.level - 1); l <= std::min(hi_, L.level + 1); l++) {
         int li = T_.routing[l];

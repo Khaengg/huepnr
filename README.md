@@ -82,7 +82,23 @@ Full flow on 4 cores of a cloud machine, with the clock periods in `examples/*/<
 after extraction of the final wires. "Violations" are the routing violations that the built-in checker
 finds at the end.
 
-<!-- table -->
+| Design | Library | Logic cells | Clock period (ns) | Setup slack (ns) | Hold slack (ns) | Clock skew (ps) | Wire (mm) | Violations | Run time (s) |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| `gcd` | Nangate45 | 298 | 0.7 | 0.003 | 0.007 | 2 | 2.3 | 0 | 1 |
+| `spi` | Nangate45 | 97 | 0.6 | 0.189 | 0.083 | 1 | 0.6 | 0 | 1 |
+| `uart` | Nangate45 | 502 | 0.66 | 0.031 | 0.079 | 3 | 3.8 | 0 | 1 |
+| `cordic` | Nangate45 | 9,312 | 0.7 | 0.012 | 0.002 | 10 | 58.3 | 0 | 20 |
+| `hist` | Nangate45 | 516 | 1.0 | 0.232 | 0.023 | 2 | 7.3 | 0 | 1 |
+| `riscv32i` | Nangate45 | 7,199 | 2.7 | 0.004 | 0.050 | 6 | 124.0 | 0 | 22 |
+| `aes` | Nangate45 | 12,822 | 0.9 | 0.002 | 0.068 | 6 | 181.7 | 0 | 51 |
+| `picorv32` | Nangate45 | 18,946 | 2.4 | 0.036 | 0.036 | 8 | 267.6 | 0 | 51 |
+| `gcd` | SKY130HD | 331 | 3.0 | 0.026 | 0.474 | 7 | 6.7 | 0 | 1 |
+| `spi` | SKY130HD | 100 | 2 | 0.347 | 0.357 | 0 | 1.8 | 0 | 1 |
+| `uart` | SKY130HD | 524 | 3.4 | 0.266 | 0.400 | 7 | 9.0 | 0 | 1 |
+| `cordic` | SKY130HD | 9,126 | 3.2 | 0.454 | 0.085 | 34 | 129.8 | 0 | 15 |
+| `riscv32i` | SKY130HD | 6,589 | 13.5 | 0.059 | 0.181 | 28 | 306.1 | 0 | 27 |
+| `aes` | SKY130HD | 10,954 | 4.8 | 0.054 | 0.359 | 35 | 515.5 | 0 | 58 |
+| `picorv32` | SKY130HD | 17,705 | 12.5 | 0.387 | 0.121 | 41 | 666.4 | 0 | 58 |
 
 ## How far to trust it
 
@@ -90,7 +106,7 @@ Other tools checked the final files of all 15 runs in the table above:
 
 | Question | Checked with | Result |
 |---|---|---|
-| Is the timing right? | OpenSTA 2.5 with the final netlist, SDC and SPEF | Setup and hold slack of all 14,164 end points. With OpenSTA's Arnoldi delay calculator the average difference is at most 4 ps in any design, the largest single one 32 ps, and the worst slack of a design differs by at most 5 ps. With its default calculator these numbers are 28, 44 and 38 ps |
+| Is the timing right? | OpenSTA 2.5 with the final netlist, SDC and SPEF | Setup and hold slack of all 12,977 end points. With OpenSTA's Arnoldi delay calculator the average difference is at most 4 ps in any design, the largest single one 32 ps, and the worst slack of a design differs by at most 5 ps. With its default calculator these numbers are 28, 44 and 38 ps |
 | Is it still the same circuit? | Yosys and ABC | The final netlist is proven equivalent to the input netlist in 14 runs. `hist` is not covered, as the script cannot handle its memories |
 | Are the layout rules met? | KLayout with the public DRC decks | No violation, except in `aes` on Nangate45, where the deck reports one net for `METAL5_ANTENNA`. It adds up pieces of metal5 that only meet through metal6; counted in the order in which the layers are made there is none |
 | Does the layout match the netlist? | KLayout with the public LVS deck | All 7 SKY130HD layouts match. There is no public deck for Nangate45 |
