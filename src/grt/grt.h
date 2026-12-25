@@ -52,6 +52,7 @@ class GlobalRouter {
   void report() const;
   // Worst demand/capacity ratio of the edges next to each tile, over the layers.
   void congestionMap(std::vector<float>& ratio) const;
+  void writeMap(const std::string& file) const;  // demand and capacity of every tile and layer
   // Per-net RC tree from pin locations with the layers and the detour of the global route.
   bool buildRc(int net, RcTree& t) const;
   int64_t wireLength(int net) const;     // dbu, from tile centres
@@ -62,6 +63,7 @@ class GlobalRouter {
   GrtOptions opt_;
   Point org_;
   int tile_ = 0, nx_ = 0, ny_ = 0, L_ = 0;
+  float softW_ = getenv("SOFT") ? (float)atof(getenv("SOFT")) : 1.f;
   std::vector<std::vector<float>> cap_, dem_, hist_;  // [level][y * nx + x]: edge towards +x or +y
   std::vector<char> horiz_;
   std::vector<Route> routes_;
@@ -71,6 +73,7 @@ class GlobalRouter {
 
   size_t id(int x, int y) const { return (size_t)y * nx_ + x; }
   float edgeCost(int l, size_t e) const;
+  void addLocalDemand();
   float wireCost(int l, int x1, int y1, int x2, int y2) const;
   void addRoute(const Route& r, float s);
   bool collect(int net, std::vector<Pt>& p, int& lo, int& hi) const;

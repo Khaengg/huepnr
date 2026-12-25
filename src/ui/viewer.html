@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@TITLE@ layout</title>
+<meta name="claude:search" content="Interactive chip layout viewer written by the HuePnR place-and-route tool. Pan and zoom over cells, routing layers, vias and the power grid, click a cell or a net to inspect it, walk through the worst setup and hold paths stage by stage, and switch on heat maps for cell density, wire density, slack and voltage drop. Dark canvas in the style of an EDA layout window.">
+<style>
+:root{color-scheme:dark;--bg:#0b0d11;--panel:#13161c;--raise:#1b1f27;--line:#282d38;--ink:#e8eaee;--dim:#9aa2b0;--accent:#ffd34d;--blue:#338ced;--orange:#e76624;--bad:#ff7b72;--good:#3fc65a;
+--sans:"Inter","Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",sans-serif;--mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--raise);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:#465063}
+button[aria-pressed=true],button[aria-selected=true]{background:#2a3140;border-color:#5b6a86}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+header{display:flex;align-items:center;gap:8px 18px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{font-size:16px;margin:0;font-weight:650;white-space:nowrap}
+header h1 small{font-weight:400;color:var(--dim);margin-left:8px;font-size:13px}
+.figs{display:flex;gap:4px 18px;flex-wrap:wrap;margin:0;flex:1 1 300px}
+.figs div{display:flex;gap:6px;align-items:baseline}
+.figs dt{color:var(--dim);font-size:13px}
+.figs dd{margin:0;font-variant-numeric:tabular-nums;font-weight:600}
+.bad{color:var(--bad)}.good{color:var(--good)}
+.tools{display:flex;gap:6px;align-items:center}
+main{display:grid;grid-template-columns:212px minmax(0,1fr) 356px;min-height:0}
+aside{background:var(--panel);overflow:auto;min-height:0}
+#left{border-right:1px solid var(--line);padding:10px 12px 20px}
+#right{border-left:1px solid var(--line);display:grid;grid-template-rows:auto minmax(0,1fr)}
+h2{font-size:13px;font-weight:600;color:var(--dim);margin:16px 0 6px;display:flex;justify-content:space-between;align-items:center}
+h2:first-child{margin-top:2px}
+h2 button{padding:0 7px;font-size:12px;font-weight:400}
+.lay{display:flex;align-items:center;gap:8px;padding:2px 4px;border-radius:5px;cursor:pointer;min-height:26px}
+.lay:hover{background:var(--raise)}
+.lay input{margin:0;accent-color:var(--blue)}
+.lay i{width:22px;height:13px;border-radius:2px;border:1px solid var(--c);flex:none}
+.lay span{flex:1;font-family:var(--mono);font-size:13px}
+.lay em{color:var(--dim);font-style:normal;font-size:12px}
+select,input[type=search]{background:var(--raise);border:1px solid var(--line);border-radius:6px;padding:6px 8px;width:100%}
+.key{margin:8px 0 0;padding:0;list-style:none;font-size:13px}
+.key li{display:flex;gap:8px;align-items:center;padding:1px 0}
+.key i{width:13px;height:13px;border-radius:3px;flex:none}
+.key b{margin-left:auto;font-weight:400;color:var(--dim);font-variant-numeric:tabular-nums}
+.ramp{height:10px;border-radius:3px;margin-top:8px}
+.ends{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
+#stage{position:relative;overflow:hidden;background:var(--bg);touch-action:none;cursor:crosshair}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--dim);text-align:center;max-width:320px}
+nav{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line)}
+nav button{flex:1}
+.pane{overflow:auto;padding:12px 14px 24px}
+.pane h3{font-size:15px;margin:0 0 2px;overflow-wrap:anywhere;font-family:var(--mono);font-weight:600}
+.pane p{margin:4px 0 10px;color:var(--dim)}
+.seg{display:flex;margin-bottom:10px}
+.seg button{flex:1;border-radius:0}
+.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0;border-left:0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:4px 6px 4px 0;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;font-weight:400}
+th{color:var(--dim);font-size:12.5px}
+td.n,th.n{text-align:right;padding-right:0;padding-left:8px;white-space:nowrap}
+td.m,.m{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+a{color:#8fc1ff;text-decoration:none;cursor:pointer}
+a:hover{text-decoration:underline}
+.path{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 12px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:7px 4px}
+.path:hover{background:var(--raise)}
+.path b{font-variant-numeric:tabular-nums;grid-row:span 2;align-self:center;width:62px;text-align:right}
+.path span{font-family:var(--mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.path small{color:var(--dim);font-size:12px}
+.stg{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:6px 4px}
+.stg:hover{background:var(--raise)}
+.stg div{display:flex;justify-content:space-between;gap:10px}
+.stg .m{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stg small{color:var(--dim);font-size:12px;white-space:nowrap}
+.bar{display:flex;gap:2px;height:5px;margin-top:4px}
+.bar i{height:5px;border-radius:0 2px 2px 0}
+.row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:10px;align-items:center;padding:3px 0;font-variant-numeric:tabular-nums}
+.row i{height:9px;border-radius:0 3px 3px 0;display:block;min-width:1px}
+.row b{font-weight:400;text-align:right;white-space:nowrap;min-width:84px}
+.hist{width:100%;height:112px;display:block;margin:4px 0 10px}
+.hist rect{shape-rendering:crispEdges}
+.hist text{fill:var(--dim);font-size:11.5px}
+#tip{position:fixed;pointer-events:none;background:#000d;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12.5px;z-index:9;display:none}
+#find{position:relative;width:210px}
+#hits{position:absolute;right:0;top:100%;margin-top:4px;width:min(380px,92vw);max-height:60vh;overflow:auto;background:var(--panel);border:1px solid #3b4352;border-radius:8px;z-index:8;display:none;box-shadow:0 10px 30px #000a}
+#hits button{display:flex;gap:10px;width:100%;border:0;border-radius:0;background:none;text-align:left}
+#hits button:hover,#hits button:focus{background:var(--raise)}
+#hits small{color:var(--dim);width:34px;flex:none}
+footer{display:flex;gap:16px;padding:4px 14px;border-top:1px solid var(--line);background:var(--panel);font-size:13px;color:var(--dim);min-height:29px;white-space:nowrap;overflow:hidden}
+#xy{font-family:var(--mono);font-size:12.5px;min-width:190px}
+#under{color:var(--ink);font-family:var(--mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;flex:1}
+.narrow{display:none}
+details{margin:10px 0}
+summary{cursor:pointer;color:var(--dim)}
+@media(max-width:980px){
+ main{grid-template-columns:minmax(0,1fr)}
+ aside{position:absolute;z-index:5;top:0;bottom:0;display:none!important;box-shadow:0 0 40px #000}
+ main{position:relative}
+ #left{left:0;width:min(230px,84vw)}#right{right:0;width:min(372px,94vw)}
+ body.l #left{display:block!important}body.r #right{display:grid!important}
+ .narrow{display:inline-block}
+ .hint{display:none}
+}
+@media(max-width:560px){#find{flex:1}.tools{width:100%}header{padding:8px 10px}#xy{min-width:0}.wide{display:none}}
+</style>
+</head>
+<body>
+<header>
+ <h1 id="name"></h1>
+ <dl class="figs" id="figs"></dl>
+ <div class="tools">
+  <button class="narrow" id="bl" aria-pressed="false">Layers</button>
+  <div id="find"><input type="search" id="q" placeholder="Find cell, net, port" aria-label="Find cell, net or port" autocomplete="off" spellcheck="false"><div id="hits"></div></div>
+  <button id="fit" title="Show the whole die (F)">Fit</button>
+  <button id="rul" aria-pressed="false" title="Measure a distance (K)">Ruler</button>
+  <button id="png" class="wide" title="Save the picture on screen">PNG</button>
+  <button class="narrow" id="br" aria-pressed="false">Details</button>
+ </div>
+</header>
+<main>
+ <aside id="left" aria-label="Layers and display"></aside>
+ <section id="stage" aria-label="Layout"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="note">Unpacking the layout</div></section>
+ <aside id="right" aria-label="Details"><nav role="tablist" id="tabs"></nav><div class="pane" id="pane"></div></aside>
+</main>
+<footer><span id="xy">0, 0</span><span id="under"></span><span class="hint">Drag to move, wheel to zoom, right-drag to zoom to a box, click again for the object below</span></footer>
+<div id="tip"></div>
+<script type="text/plain" id="data">@DATA@</script>
+<script>
+(async () => {
+'use strict';
+const $ = s => document.querySelector(s);
+// Builds an element. Strings always become text, so names from the design cannot add markup.
+const el = (tag, props, ...kids) => {
+  const e = document.createElement(tag);
+  for (const k in props || {}) {
+    if (k === 'class') e.className = props[k];
+    else if (k === 'style') e.style.cssText = props[k];
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), props[k]);
+    else e.setAttribute(k, props[k]);
+  }
+  e.append(...kids.flat(9).filter(x => x !== null && x !== undefined && x !== false));
+  return e;
+};
+const note = $('#note');
+
+// ---------------------------------------------------------------- data
+let raw;
+try {
+  const b = atob($('#data').textContent.trim()), a = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+  $('#data').remove();
+  raw = new Uint8Array(await new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+} catch (e) { note.textContent = 'This browser cannot unpack the layout (' + e.message + '). A current Chrome, Edge, Firefox or Safari works.'; return; }
+const mlen = new DataView(raw.buffer).getUint32(0, true), utf = new TextDecoder();
+const M = JSON.parse(utf.decode(raw.subarray(4, 4 + mlen))), base = 4 + mlen;
+const DELTA = /^(ix|iy|es|eh|ir\d+|[wg]\d+[nxy]|[wg]v[nxy])$/;
+const col = name => {
+  const s = M.sec[name];
+  if (!s) return new Int32Array(0);
+  const r = new Int32Array(s[1]), d = DELTA.test(name);
+  let p = base + s[0], last = 0;
+  for (let i = 0; i < r.length; i++) {
+    let u = 0, m = 1, b;
+    do { b = raw[p++]; u += (b & 127) * m; m *= 128; } while (b > 127);
+    const v = u % 2 ? -(u + 1) / 2 : u / 2;
+    r[i] = last = d ? last + v : v;
+  }
+  return r;
+};
+const names = name => { const s = M.sec[name]; return !s || !s[1] ? [] : utf.decode(raw.subarray(base + s[0], base + s[2])).split('\n'); };
+const U = M.dbu, um = v => v / U, fx = (v, d = 3) => v === null || v === undefined ? 'none' : (+v).toFixed(d).replace(/^-(0\.?0*)$/, '$1');
+const big = v => Math.round(v).toLocaleString('en-US');
+const LA = M.layers, MA = M.masters, NN = names('nn'), IN = names('in'), nUse = col('nu');
+const im = col('im'), ix = col('ix'), iy = col('iy'), io = col('io'), isrc = col('is'), ip = col('ip'), slk = col('sl');
+const nI = IN.length, nN = NN.length, NONE = 1 << 30;
+const USE = ['signal', 'clock', 'power', 'ground', 'analog', 'reset', 'scan', 'tie off'], DIR = ['input', 'output', 'inout', 'feedthrough'];
+const ORI = ['N', 'S', 'W', 'E', 'FN', 'FS', 'FW', 'FE'];
+const KIND = ['Logic', 'Registers', 'Buffers, inverters', 'Clock tree', 'Fillers', 'Well taps, end caps', 'Tie cells', 'Antenna diodes', 'Macros', 'Pads'];
+const KCOL = ['#3c4a63', '#2f6fb0', '#7c6a2c', '#a8487f', '#1a1e26', '#2b303b', '#4d5a52', '#6b4a34', '#33405a', '#55506b'];
+for (const m of MA) m.s = m.p.map((p, t) => p[2] ? -1 : t).filter(t => t >= 0);  // signal terminals
+const po = new Int32Array(nI + 1);
+for (let i = 0; i < nI; i++) po[i + 1] = po[i] + MA[im[i]].s.length;
+const pinNet = (i, t) => { const k = MA[im[i]].s.indexOf(t); return k < 0 ? -1 : ip[po[i] + k] - 1; };
+const swap = o => (o & 7) === 2 || (o & 7) === 3 || (o & 7) >= 6;
+const iw = i => swap(io[i]) ? MA[im[i]].h : MA[im[i]].w, ih = i => swap(io[i]) ? MA[im[i]].w : MA[im[i]].h;
+const place = (i, x, y) => {  // master coordinates to the die
+  const m = MA[im[i]], w = m.w, h = m.h;
+  switch (io[i] & 7) {
+    case 0: break; case 1: [x, y] = [w - x, h - y]; break; case 4: x = w - x; break; case 5: y = h - y; break;
+    case 2: [x, y] = [h - y, x]; break; case 3: [x, y] = [y, w - x]; break; case 6: [x, y] = [y, x]; break; case 7: [x, y] = [h - y, w - x]; break;
+  }
+  return [x + ix[i], y + iy[i]];
+};
+const placeRect = (i, r) => { const a = place(i, r[1], r[2]), b = place(i, r[3], r[4]); return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]; };
+const termAt = (i, t) => {
+  let a = 1e12, b = 1e12, c = -1e12, d = -1e12;
+  for (const r of MA[im[i]].p[t].slice(3)) { a = Math.min(a, r[1]); b = Math.min(b, r[2]); c = Math.max(c, r[3]); d = Math.max(d, r[4]); }
+  return c < a ? [ix[i] + iw(i) / 2, iy[i] + ih(i) / 2] : place(i, (a + c) / 2, (b + d) / 2);
+};
+const portAt = p => { const q = M.ports[p]; return [(q[4] + q[6]) / 2, (q[5] + q[7]) / 2]; };
+// Pins of every net: pairs (cell, terminal), ports as (-1, port).
+const no = new Int32Array(nN + 1);
+for (let k = 0; k < ip.length; k++) if (ip[k]) no[ip[k]]++;
+for (const p of M.ports) if (p[2] >= 0) no[p[2] + 1]++;
+for (let n = 0; n < nN; n++) no[n + 1] += no[n];
+const npi = new Int32Array(no[nN]), npt = new Int32Array(no[nN]), fillAt = no.slice();
+for (let i = 0; i < nI; i++) { const s = MA[im[i]].s; for (let k = 0; k < s.length; k++) { const n = ip[po[i] + k] - 1; if (n >= 0) { npi[fillAt[n]] = i; npt[fillAt[n]++] = s[k]; } } }
+M.ports.forEach((p, k) => { if (p[2] >= 0) { npi[fillAt[p[2]]] = -1; npt[fillAt[p[2]]++] = k; } });
+const drives = k => npi[k] < 0 ? M.ports[npt[k]][1] === 0 : MA[im[npi[k]]].p[npt[k]][1] === 1;
+const driverOf = n => { for (let k = no[n]; k < no[n + 1]; k++) if (drives(k)) return k; return -1; };
+const at = k => npi[k] < 0 ? portAt(npt[k]) : termAt(npi[k], npt[k]);
+const pinName = (i, t) => i < 0 ? M.ports[t][0] : IN[i] + '/' + MA[im[i]].p[t][0];
+// Cells that drive a clock net belong to the clock tree.
+const kind = new Uint8Array(nI);
+for (let i = 0; i < nI; i++) kind[i] = MA[im[i]].k;
+for (let n = 0; n < nN; n++) if (nUse[n] === 1) { const d = driverOf(n); if (d >= 0 && npi[d] >= 0 && kind[npi[d]] !== 8) kind[npi[d]] = 3; }
+
+// Layer colours: blue, orange, aqua, yellow, magenta, green, violet, red from the bottom up. Direct
+// neighbours stay apart for colour-blind readers too, and the hatch follows the routing direction.
+const HUES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+let hue = 0;
+for (const L of LA) {
+  if (L.t === 1) L.c = L.l === 1 && /^li/.test(L.n) ? '#8b93a1' : hue < HUES.length ? HUES[hue++] : '#c7ccd6';
+  else L.c = '#d7dbe3';
+}
+const rgb = h => [1, 3, 5].map(k => parseInt(h.substr(k, 2), 16) / 255);
+
+// ---------------------------------------------------------------- graphics
+const cv = $('#gl'), ov = $('#ov'), gl = cv.getContext('webgl2', {antialias: false, alpha: false, preserveDrawingBuffer: false});
+if (!gl) { note.textContent = 'This page draws with WebGL 2, which is switched off in this browser.'; return; }
+const g2 = ov.getContext('2d');
+const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o)); return o; };
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+layout(location=0) in vec2 q; layout(location=1) in vec4 r; layout(location=2) in vec4 c;
+uniform vec2 uC, uV; uniform float uS, uMin;
+out vec2 vP, vD; out float vA; out vec4 vC;
+void main() {
+  vec2 a = (r.xy - uC) * uS, b = (r.zw - uC) * uS, d = b - a;
+  // Shapes thinner than a pixel keep one pixel and fade by the share they cover.
+  vA = min(1., d.x / uMin) * min(1., d.y / uMin);
+  vec2 g = max(vec2(uMin) - d, 0.) * .5;
+  a -= g; b += g;
+  vD = b - a; vP = q * vD; vC = c;
+  gl_Position = vec4(mix(a, b, q) / uV * 2., 0, 1);
+}`));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+in vec2 vP, vD; in float vA; in vec4 vC; out vec4 o;
+uniform float uFill, uDim, uPx; uniform int uPat;
+void main() {
+  float a = uFill, s = min(vD.x, vD.y), n = 6. * uPx;
+  if (uPat > 0 && s > n) {
+    float v = uPat == 1 ? gl_FragCoord.x + gl_FragCoord.y : gl_FragCoord.x - gl_FragCoord.y;
+    a = uFill * (mod(v, n) < uPx * 1.4 ? 1.5 : .55);
+  }
+  vec2 e = min(vP, vD - vP);
+  if (uPat >= 0 && s > 4. * uPx && min(e.x, e.y) < uPx) a = max(a, .95);
+  a = min(a, 1.) * vA * uDim * vC.a;
+  o = vec4(vC.rgb * a, a);
+}`));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const loc = {};
+for (const u of ['uC', 'uV', 'uS', 'uMin', 'uFill', 'uDim', 'uPx', 'uPat']) loc[u] = gl.getUniformLocation(prog, u);
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribDivisor(1, 1);
+gl.vertexAttribDivisor(2, 1);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+const die = M.die, V = {x: (die[0] + die[2]) / 2, y: (die[1] + die[3]) / 2, s: 1e-3};
+let W = 0, H = 0, R = 1;
+const viewBox = () => { const a = W / 2 / V.s, b = H / 2 / V.s; return [V.x - a, V.y - b, V.x + a, V.y + b]; };
+const touch = (a, b) => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+
+// Rectangles in GPU memory, sorted by tiles so that a zoomed view draws only what it shows.
+class Rects {
+  constructor(r, id, colour) {
+    const n = this.n = id.length, K = Math.max(1, Math.min(48, Math.ceil(Math.sqrt(n / 900))));
+    const t = new Uint16Array(n), c = new Int32Array(K * K + 1), w = die[2] - die[0] || 1, h = die[3] - die[1] || 1;
+    const q = (v, m) => Math.max(0, Math.min(K - 1, Math.floor(v / m * K)));
+    for (let i = 0; i < n; i++) { t[i] = q((r[4 * i] + r[4 * i + 2]) / 2 - die[0], w) + K * q((r[4 * i + 1] + r[4 * i + 3]) / 2 - die[1], h); c[t[i] + 1]++; }
+    for (let i = 0; i < K * K; i++) c[i + 1] += c[i];
+    this.r = new Float32Array(4 * n);
+    this.id = new Int32Array(n);
+    this.tiles = [];
+    const f = c.slice(), box = Array.from({length: K * K}, () => [1e12, 1e12, -1e12, -1e12]);
+    for (let i = 0; i < n; i++) {
+      const j = f[t[i]]++, b = box[t[i]];
+      for (let k = 0; k < 4; k++) { const v = this.r[4 * j + k] = r[4 * i + k]; b[k] = k < 2 ? Math.min(b[k], v) : Math.max(b[k], v); }
+      this.id[j] = id[i];
+    }
+    for (let i = 0; i < K * K; i++) if (c[i + 1] > c[i]) this.tiles.push([c[i], c[i + 1], box[i]]);
+    this.b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.b);
+    gl.bufferData(gl.ARRAY_BUFFER, this.r, gl.STATIC_DRAW);
+    if (colour) this.paint(colour);
+  }
+  paint(colour) {  // colour(id) gives [r, g, b, a] in 0..255
+    const c = new Uint8Array(4 * this.n);
+    for (let i = 0; i < this.n; i++) c.set(colour(this.id[i]), 4 * i);
+    this.cb = this.cb || gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.cb);
+    gl.bufferData(gl.ARRAY_BUFFER, c, gl.DYNAMIC_DRAW);
+  }
+  draw(vb, colour, fill, pat, dim, min = 1) {
+    gl.uniform1f(loc.uFill, fill); gl.uniform1i(loc.uPat, pat); gl.uniform1f(loc.uDim, dim); gl.uniform1f(loc.uMin, min * R);
+    if (this.cb) gl.enableVertexAttribArray(2); else { gl.disableVertexAttribArray(2); gl.vertexAttrib4f(2, colour[0], colour[1], colour[2], 1); }
+    let a = -1, b = -1;
+    const run = () => {
+      if (a < 0) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.b);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 16 * a);
+      if (this.cb) { gl.bindBuffer(gl.ARRAY_BUFFER, this.cb); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 0, 4 * a); }
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b - a);
+    };
+    for (const t of this.tiles) if (touch(t[2], vb)) { if (t[0] === b) b = t[1]; else { run(); a = t[0]; b = t[1]; } }
+    run();
+  }
+  at(x, y, tol, out) {
+    for (const [a, b, q] of this.tiles) if (x >= q[0] - tol && x <= q[2] + tol && y >= q[1] - tol && y <= q[3] + tol)
+      for (let i = a; i < b; i++) if (x >= this.r[4 * i] - tol && x <= this.r[4 * i + 2] + tol && y >= this.r[4 * i + 1] - tol && y <= this.r[4 * i + 3] + tol) out(this.id[i], i);
+  }
+  each(vb, f) { for (const [a, b, q] of this.tiles) if (touch(q, vb)) for (let i = a; i < b; i++) { const r = this.r; if (r[4 * i] <= vb[2] && vb[0] <= r[4 * i + 2] && r[4 * i + 1] <= vb[3] && vb[1] <= r[4 * i + 3]) f(this.id[i], i); } }
+  free() { gl.deleteBuffer(this.b); if (this.cb) gl.deleteBuffer(this.cb); }
+}
+
+// Routes and power grid per layer. Vias are stored once and expanded to their metal and cuts here.
+const build = (p, v) => {
+  const vd = col(v + 'd'), vx = col(v + 'x'), vy = col(v + 'y'), vn = col(v + 'n'), cnt = new Int32Array(LA.length), per = new Int32Array(M.vias.length);
+  for (const d of vd) per[d]++;
+  M.vias.forEach((d, k) => { for (const r of d.r) cnt[r[0]] += per[k]; });
+  const out = LA.map((L, l) => {
+    const n = col(p + l + 'n'), x = col(p + l + 'x'), y = col(p + l + 'y'), w = col(p + l + 'w'), h = col(p + l + 'h'), m = n.length;
+    const r = new Float32Array(4 * (m + cnt[l])), id = new Int32Array(m + cnt[l]);
+    for (let i = 0; i < m; i++) { r[4 * i] = x[i]; r[4 * i + 1] = y[i]; r[4 * i + 2] = x[i] + w[i]; r[4 * i + 3] = y[i] + h[i]; id[i] = n[i]; }
+    return {r, id, k: m};
+  });
+  for (let i = 0; i < vd.length; i++) for (const q of M.vias[vd[i]].r) { const o = out[q[0]], k = o.k++; o.r.set([vx[i] + q[1], vy[i] + q[2], vx[i] + q[3], vy[i] + q[4]], 4 * k); o.id[k] = vn[i]; }
+  out.vias = vd.length;
+  return out;
+};
+const setOf = o => o.id.length ? new Rects(o.r, o.id) : null;
+const routeRaw = build('w', 'wv'), gridRaw = build('g', 'gv');
+const len = LA.map((L, l) => { let s = 0; const w = col('w' + l + 'w'), h = col('w' + l + 'h'); for (let i = 0; i < w.length; i++) s += Math.max(0, Math.max(w[i], h[i]) - Math.min(w[i], h[i])); return s / U; });
+const route = routeRaw.map(setOf), grid = gridRaw.map(setOf);
+const cellSet = pick => {
+  const id = [];
+  for (let i = 0; i < nI; i++) if (!(io[i] & 8) && pick(i)) id.push(i);
+  const r = new Float32Array(4 * id.length);
+  id.forEach((i, k) => r.set([ix[i], iy[i], ix[i] + iw(i), iy[i] + ih(i)], 4 * k));
+  return new Rects(r, Int32Array.from(id));
+};
+const isFill = i => kind[i] === 4 || kind[i] === 5;
+const cells = cellSet(i => !isFill(i)), fills = cellSet(isFill);
+// Supply ports lie on their straps, so only signal ports are drawn and named.
+const sigPorts = [...M.ports.keys()].filter(k => { const p = M.ports[k]; return p[3] >= 0 && !(p[2] >= 0 && (nUse[p[2]] === 2 || nUse[p[2]] === 3)); });
+const ports = new Rects(Float32Array.from(sigPorts.flatMap(k => M.ports[k].slice(4, 8))), Int32Array.from(sigPorts));
+const used = LA.map((L, l) => !!(route[l] || grid[l] || M.ports.some(p => p[3] === l)) || L.t === 1 && MA.some(m => m.p.some(p => p.slice(3).some(r => r[0] === l))));
+
+// ---------------------------------------------------------------- state
+const S = {vis: LA.map((L, l) => used[l]), cells: true, fill: true, pins: true, grid: true, route: true, names: true, tree: false, colour: 'kind', heat: '', sel: null, tab: slk.length ? 'timing' : 'report', mm: 0, ruler: null, measuring: false};
+let hot = null, dirty = 0;                       // highlighted shapes, pending frame
+const ramp = ['#0e2440', '#0f4a96', '#2370cd', '#519ced', '#9dc8f7', '#eaf4ff'].map(rgb);
+const mix = (stops, t) => { t = Math.max(0, Math.min(1, t)) * (stops.length - 1); const k = Math.min(stops.length - 2, Math.floor(t)), f = t - k; return stops[k].map((v, i) => 255 * (v + (stops[k + 1][i] - v) * f)); };
+const div = ['#ff5a52', '#a33a3c', '#383c45', '#24507f', '#3f97f2'].map(rgb);
+const css = stops => 'linear-gradient(90deg,' + stops.map(c => 'rgb(' + c.map(v => Math.round(v * 255)) + ')').join(',') + ')';
+const byte = h => rgb(h).map(v => Math.round(v * 255));
+let scale = null;                                // [low, high, unit, stops] of the colouring in use
+const paint = () => {
+  const c = S.colour, dark = byte('#20242d');
+  scale = null;
+  let f = i => [...byte(KCOL[kind[i]]), 255];
+  if (c === 'slack') {
+    let m = 0;
+    for (const s of slk) if (s < NONE) m = Math.max(m, -s);
+    m = m || 100;
+    scale = [-m / 1000, m / 1000, 'ns setup slack', div];
+    f = i => slk[i] >= NONE ? [...dark, 255] : [...mix(div, .5 + slk[i] / m / 2), 255];
+  } else if (c.startsWith('ir')) {
+    const d = col(c);
+    let m = 0;
+    for (const v of d) m = Math.max(m, v);
+    scale = [0, m / 1000, 'mV on ' + M.ir[+c.slice(2)], ramp];
+    f = i => d[i] < 0 ? [...dark, 255] : [...mix(ramp, d[i] / (m || 1)), 255];
+  } else if (c === 'src') {
+    f = i => [...byte(isrc[i] ? '#d28e05' : '#33405a'), 255];
+  }
+  cells.paint(f);
+  fills.paint(c.startsWith('ir') ? f : i => [...byte(KCOL[kind[i]]), 255]);
+};
+// Heat maps on a square grid.
+let heat = null;
+const heatMap = () => {
+  if (heat) heat.set.free();
+  heat = null;
+  if (!S.heat) return;
+  let nx, ny, x0 = die[0], y0 = die[1], d, val, unit = '%', top;
+  if (S.heat === 'grt') { [nx, ny, x0, y0, d] = M.grt; val = Float32Array.from(col('cg'), v => v / 10); unit = '% of the usable tracks'; top = 100; }
+  else {
+    d = Math.max(5 * (M.row || U), (die[2] - die[0]) / 90);
+    nx = Math.max(1, Math.ceil((die[2] - die[0]) / d)); ny = Math.max(1, Math.ceil((die[3] - die[1]) / d));
+    val = new Float32Array(nx * ny);
+    const add = (a, b, c, e, k) => {  // spread an area over the tiles it touches
+      for (let y = Math.max(0, Math.floor((b - y0) / d)); y <= Math.min(ny - 1, Math.floor((e - y0 - 1) / d)); y++) for (let x = Math.max(0, Math.floor((a - x0) / d)); x <= Math.min(nx - 1, Math.floor((c - x0 - 1) / d)); x++)
+        val[y * nx + x] += k * Math.max(0, Math.min(c, x0 + (x + 1) * d) - Math.max(a, x0 + x * d)) * Math.max(0, Math.min(e, y0 + (y + 1) * d) - Math.max(b, y0 + y * d));
+    };
+    if (S.heat === 'cell') { for (let i = 0; i < nI; i++) if (!(io[i] & 8) && !isFill(i)) add(ix[i], iy[i], ix[i] + iw(i), iy[i] + ih(i), 1); unit = '% filled with cells'; top = 100; }
+    else {
+      let k = 0;
+      LA.forEach((L, l) => { if (L.t !== 1 || !S.vis[l] || !route[l]) return; k++; const r = route[l].r; for (let i = 0; i < route[l].n; i++) { const w = Math.min(r[4 * i + 2] - r[4 * i], r[4 * i + 3] - r[4 * i + 1]); add(r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3], (L.p || 2 * w) / w); } });
+      for (let i = 0; i < val.length; i++) val[i] /= k || 1;
+      unit = '% of visible tracks'; top = 0;
+    }
+    for (let i = 0; i < val.length; i++) val[i] *= 100 / d / d;
+  }
+  const s = Array.from(val).sort((a, b) => a - b);
+  top = top || Math.max(10, Math.ceil(s[Math.floor(s.length * .995)] / 10) * 10);
+  const r = new Float32Array(4 * nx * ny);
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) r.set([x0 + x * d, y0 + y * d, x0 + (x + 1) * d, y0 + (y + 1) * d], 4 * (y * nx + x));
+  heat = {set: new Rects(r, Int32Array.from({length: nx * ny}, (_, i) => i), i => [...mix(ramp, val[i] / top), 255]), val, nx, ny, x0, y0, d, unit, top, max: s[s.length - 1]};
+};
+
+// Clock tree: lines from every clock driver to its loads, by depth.
+let tree = null;
+const clockTree = () => {
+  if (tree) return tree;
+  const depth = new Map(), up = n => {
+    if (depth.has(n)) return depth.get(n);
+    depth.set(n, 0);
+    const d = driverOf(n);
+    let v = 0;
+    if (d >= 0 && npi[d] >= 0) for (const t of MA[im[npi[d]]].s) { const q = pinNet(npi[d], t); if (q >= 0 && q !== n && nUse[q] === 1) v = Math.max(v, up(q) + 1); }
+    depth.set(n, v);
+    return v;
+  };
+  tree = [];
+  for (let n = 0; n < nN; n++) if (nUse[n] === 1) { const d = driverOf(n); if (d < 0) continue; const a = at(d), v = up(n); for (let k = no[n]; k < no[n + 1]; k++) if (k !== d) tree.push([a, at(k), v]); }
+  tree.max = Math.max(1, ...depth.values());
+  return tree;
+};
+
+// ---------------------------------------------------------------- drawing
+const px = (x, y) => [(x - V.x) * V.s + W / 2, H / 2 - (y - V.y) * V.s];
+const draw = () => {
+  dirty = 0;
+  const vb = viewBox(), dim = hot ? .32 : 1, px1 = V.s * (M.row || 3000);
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(.043, .051, .067, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(loc.uC, V.x, V.y); gl.uniform2f(loc.uV, W, H); gl.uniform1f(loc.uS, V.s); gl.uniform1f(loc.uPx, R);
+  const strong = S.colour !== 'kind' && S.colour !== 'src';
+  if (S.cells) { if (S.fill) fills.draw(vb, null, strong ? .9 : .5, 0, dim, .7); cells.draw(vb, null, strong ? .95 : .62, 0, dim, .7); }
+  if (heat) heat.set.draw(vb, null, .78, -1, dim, 1);  // no outlines between tiles
+  const thin = strong || heat ? .3 : 1;
+  LA.forEach((L, l) => {
+    if (!S.vis[l]) return;
+    const c = rgb(L.c), pat = L.t === 1 ? (L.h ? 1 : 2) : 0;
+    if (S.pins && L.t === 1 && px1 > 16 * R) pinRects(vb, l, c, dim);
+    if (S.grid && grid[l]) grid[l].draw(vb, c, .34 * thin, pat, dim);
+    if (S.route && route[l]) route[l].draw(vb, c, (L.t === 1 ? .6 : .85) * thin, pat, dim);
+  });
+  ports.draw(vb, [1, 1, 1], .8, 0, dim, 3);
+  if (hot) hot.draw(vb, [1, .83, .3], .9, 0, 1, 1.6);
+  overlay(vb, px1);
+};
+const redraw = () => { if (!dirty) dirty = requestAnimationFrame(draw); };
+let tmp = null;
+const pinRects = (vb, l, c, dim) => {  // terminal shapes of the cells in view
+  const r = [];
+  const add = i => { for (const p of MA[im[i]].p) for (let k = 3; k < p.length; k++) if (p[k][0] === l) r.push(...placeRect(i, p[k])); };
+  cells.each(vb, add);
+  if (!r.length) return;
+  if (tmp) tmp.free();
+  tmp = new Rects(Float32Array.from(r), new Int32Array(r.length / 4));
+  tmp.draw(vb, c, .42, 0, dim);
+};
+const label = (s, x, y, max, size, colour) => {
+  g2.font = size * R + 'px ' + getComputedStyle(document.documentElement).getPropertyValue('--mono');
+  const cw = g2.measureText('M').width;
+  let n = Math.floor(max / cw);
+  if (n < 3) return;
+  if (s.length > n) s = s.slice(0, Math.ceil(n / 2) - 1) + '…' + s.slice(-Math.floor(n / 2) + 1);
+  g2.fillStyle = colour;
+  g2.fillText(s, x, y);
+};
+const line = (pts, colour, w, dash) => { g2.strokeStyle = colour; g2.lineWidth = w * R; g2.setLineDash(dash ? dash.map(v => v * R) : []); g2.beginPath(); pts.forEach((p, i) => { const q = px(p[0], p[1]); i ? g2.lineTo(q[0], q[1]) : g2.moveTo(q[0], q[1]); }); g2.stroke(); g2.setLineDash([]); };
+const frame = (a, b, c, d, colour, w, dash) => line([[a, b], [c, b], [c, d], [a, d], [a, b]], colour, w, dash);
+const dot = (p, colour, r) => { const q = px(p[0], p[1]); g2.fillStyle = colour; g2.beginPath(); g2.arc(q[0], q[1], r * R, 0, 7); g2.fill(); };
+const tag = (p, s, colour) => {
+  const q = px(p[0], p[1]);
+  g2.font = 600 + ' ' + 12 * R + 'px ' + getComputedStyle(document.documentElement).getPropertyValue('--sans');
+  const w = g2.measureText(s).width;
+  const x = Math.min(W - w - 14 * R, q[0] + 9 * R), y = Math.max(20 * R, q[1] - 12 * R);
+  g2.fillStyle = '#000c';
+  g2.fillRect(x - 5 * R, y - 12 * R, w + 10 * R, 18 * R);
+  g2.fillStyle = colour;
+  g2.fillText(s, x, y + R);
+};
+const overlay = (vb, px1) => {
+  g2.clearRect(0, 0, W, H);
+  g2.textAlign = 'left';
+  frame(...die, '#6d7688', 1);
+  if (M.core[2] > M.core[0]) frame(...M.core, '#4a5262', 1, [4, 4]);
+  if (S.names && S.cells && px1 > 34 * R) {
+    g2.textAlign = 'center';
+    cells.each(vb, i => {
+      const [x, y] = px(ix[i] + iw(i) / 2, iy[i] + ih(i) / 2), w = iw(i) * V.s - 6 * R;
+      label(IN[i], x, y - 1 * R, w, 11, '#f2f4f8');
+      if (px1 > 60 * R) label(MA[im[i]].n, x, y + 13 * R, w, 10, '#aab3c2');
+      if (S.pins && px1 > 130 * R) for (const p of MA[im[i]].p) if (p[3] && !p[2]) { const r = placeRect(i, p[3]), q = px((r[0] + r[2]) / 2, (r[1] + r[3]) / 2); label(p[0], q[0], q[1] + 4 * R, 90 * R, 11, '#ffffff'); }
+    });
+    g2.textAlign = 'left';
+  }
+  if (S.names && V.s * (die[2] - die[0]) / Math.max(4, sigPorts.length / 4) > 9 * R) portNames();
+  if (S.tree) {
+    const t = clockTree(), cs = Array.from({length: t.max + 1}, (_, k) => 'rgb(' + mix(ramp.slice(2), k / t.max).map(Math.round) + ')');
+    for (const [a, b, v] of t) line([a, b], cs[v], v < t.max ? 1.8 : .7);
+    for (const [a, , v] of t) dot(a, cs[v], 3);
+  }
+  const s = S.sel;
+  if (s && s.t === 'cell') { const i = s.i; frame(ix[i], iy[i], ix[i] + iw(i), iy[i] + ih(i), '#ffd34d', 2); if (iw(i) * V.s < 14 * R) ring([ix[i] + iw(i) / 2, iy[i] + ih(i) / 2]); }
+  if (s && s.t === 'net') netMarks(s.i);
+  if (s && s.t === 'port') ring(portAt(s.i));
+  if (s && s.t === 'path') pathMarks(M.paths[s.i]);
+  if (S.ruler) {
+    const [a, b] = S.ruler, dx = um(b[0] - a[0]), dy = um(b[1] - a[1]);
+    line([a, [b[0], a[1]], b], '#ffffff66', 1, [3, 3]);
+    line([a, b], '#ffffff', 1.5);
+    dot(a, '#fff', 3); dot(b, '#fff', 3);
+    tag(b, fx(Math.hypot(dx, dy)) + ' um   dx ' + fx(Math.abs(dx)) + '   dy ' + fx(Math.abs(dy)), '#fff');
+  }
+  if (box) { g2.strokeStyle = '#fff'; g2.lineWidth = R; g2.strokeRect(box[0], box[1], box[2] - box[0], box[3] - box[1]); }
+  // Scale bar.
+  let u = Math.pow(10, Math.floor(Math.log10(150 * R / V.s / U)));
+  for (const k of [5, 2]) if (u * k * U * V.s < 190 * R) { u *= k; break; }
+  const w = u * U * V.s, x = 14 * R, y = H - 14 * R;
+  g2.fillStyle = '#000a'; g2.fillRect(x - 6 * R, y - 22 * R, w + 12 * R, 30 * R);
+  g2.fillStyle = '#fff'; g2.fillRect(x, y, w, 2 * R); g2.fillRect(x, y - 4 * R, 1.5 * R, 6 * R); g2.fillRect(x + w - 1.5 * R, y - 4 * R, 1.5 * R, 6 * R);
+  g2.font = 12 * R + 'px sans-serif'; g2.fillText((u >= 1 ? u : +u.toFixed(3)) + ' um', x + 5 * R, y - 7 * R);
+};
+// Port names run inwards from their edge; a name that would cover the previous one is left out.
+const portNames = () => {
+  const w = die[2] - die[0], h = die[3] - die[1], last = {}, side = k => { const [x, y] = portAt(k), d = [x - die[0], die[2] - x, y - die[1], die[3] - y]; return d.indexOf(Math.min(...d)); };
+  const list = sigPorts.map(k => [k, side(k), portAt(k)]).sort((a, b) => a[1] - b[1] || (a[1] < 2 ? a[2][1] - b[2][1] : a[2][0] - b[2][0]));
+  for (const [k, e, p] of list) {
+    const [x, y] = px(...p), at = e < 2 ? y : x;
+    if (x < 0 || y < 0 || x > W || y > H || last[e] !== undefined && Math.abs(at - last[e]) < 12 * R) continue;
+    last[e] = at;
+    g2.save();
+    g2.translate(x, y);
+    if (e > 1) g2.rotate(-Math.PI / 2);
+    g2.textAlign = e === 0 || e === 2 ? 'left' : 'right';
+    label(M.ports[k][0], (e === 0 || e === 2 ? 7 : -7) * R, 4 * R, 170 * R, 11, '#ffffff');
+    g2.restore();
+  }
+  g2.textAlign = 'left';
+};
+const ring = p => { const q = px(p[0], p[1]); g2.strokeStyle = '#ffd34d'; g2.lineWidth = 2 * R; g2.beginPath(); g2.arc(q[0], q[1], 13 * R, 0, 7); g2.stroke(); };
+const netMarks = n => {
+  const d = driverOf(n);
+  if (d < 0) return;
+  const a = at(d), show = !routed(n);
+  for (let k = no[n]; k < no[n + 1]; k++) if (k !== d) { if (show) line([a, at(k)], '#ffd34d', 1.2); dot(at(k), '#ffffff', 3); }
+  dot(a, '#ffd34d', 5);
+  tag(a, 'driver', '#ffd34d');
+};
+const ptAt = p => p[0] < 0 ? portAt(p[1]) : termAt(p[0], p[1]);
+const pathMarks = p => {
+  const flat = v => v.map(ptAt);
+  line(flat(p.c), '#00c2a0', 1.6, [5, 4]);
+  line(flat(p.p.slice(0, p.n + 1)), '#6fb6ff', 1.6, [5, 4]);
+  const d = flat(p.p.slice(Math.max(0, p.n - 1)));
+  line(d, '#ffd34d', 2.2);
+  d.forEach((q, i) => dot(q, '#ffd34d', i === 0 || i === d.length - 1 ? 5 : 2.5));
+  if (d.length) { tag(d[0], 'start', '#ffd34d'); tag(d[d.length - 1], 'end', '#ffd34d'); }
+};
+
+// ---------------------------------------------------------------- selection
+const routed = n => { for (const s of route) if (s && s.has) if (s.has.has(n)) return true; return hasRoute[n] === 1; };
+const hasRoute = new Uint8Array(nN);
+for (const o of routeRaw) for (const n of o.id) if (n >= 0) hasRoute[n] = 1;
+const highlight = nets => {
+  if (hot) hot.free();
+  hot = null;
+  if (!nets) return;
+  const want = new Uint8Array(nN), r = [];
+  for (const n of nets) if (n >= 0) want[n] = 1;
+  for (const src of [route, nets.length === 1 ? grid : []]) for (const s of src) if (s) for (let i = 0; i < s.n; i++) if (want[s.id[i]]) r.push(s.r[4 * i], s.r[4 * i + 1], s.r[4 * i + 2], s.r[4 * i + 3]);
+  hot = new Rects(Float32Array.from(r), new Int32Array(r.length / 4));
+};
+const zoomTo = (b, pad = 1.5, min = 0) => {
+  const w = Math.max(b[2] - b[0], min), h = Math.max(b[3] - b[1], min);
+  V.x = (b[0] + b[2]) / 2; V.y = (b[1] + b[3]) / 2;
+  V.s = Math.min(W / (w * pad || 1), H / (h * pad || 1), 400 * R / U);
+  redraw();
+};
+const boxOf = pts => pts.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [1e12, 1e12, -1e12, -1e12]);
+const select = (s, zoom) => {
+  S.sel = s;
+  highlight(!s ? null : s.t === 'net' ? [s.i] : s.t === 'path' ? pathNets(M.paths[s.i]) : null);
+  if (s && zoom) {
+    const near = 24 * (M.row || U);
+    if (s.t === 'cell') zoomTo([ix[s.i], iy[s.i], ix[s.i] + iw(s.i), iy[s.i] + ih(s.i)], 1.3, near);
+    if (s.t === 'port') zoomTo([...portAt(s.i), ...portAt(s.i)], 1.3, near);
+    if (s.t === 'net') { const p = []; for (let k = no[s.i]; k < no[s.i + 1]; k++) p.push(at(k)); if (p.length) zoomTo(boxOf(p), 1.35, near / 2); }
+    if (s.t === 'path') zoomTo(boxOf(M.paths[s.i].p.slice(Math.max(0, M.paths[s.i].n - 1)).map(ptAt)), 1.35, near);
+  }
+  if (s) { S.tab = s.t === 'path' ? 'timing' : 'object'; if (zoom !== 'keep') document.body.classList.toggle('r', document.body.classList.contains('r')); }
+  tabs();
+  redraw();
+};
+const pathNets = p => p.p.slice(Math.max(0, p.n - 1)).map(q => q[0] < 0 ? M.ports[q[1]][2] : pinNet(q[0], q[1]));
+let lastPick = null;
+const pickAt = (x, y) => {
+  const tol = 2 * R / V.s, hits = [], seen = new Set(), add = (t, i) => { const k = t + i; if (i >= 0 && !seen.has(k)) { seen.add(k); hits.push({t, i}); } };
+  ports.at(x, y, tol, i => add('port', i));
+  for (let l = LA.length - 1; l >= 0; l--) if (S.vis[l]) { if (S.route && route[l]) route[l].at(x, y, tol, n => add('net', n)); if (S.grid && grid[l] && V.s * (M.row || U) > 10 * R) grid[l].at(x, y, 0, n => add('net', n)); }
+  if (S.cells) { cells.at(x, y, 0, i => add('cell', i)); if (S.fill) fills.at(x, y, 0, i => add('cell', i)); }
+  return hits;
+};
+
+// ---------------------------------------------------------------- panels
+const link = (s, t, i) => el('a', {onclick: () => select({t, i}, true), role: 'button', tabindex: 0}, s);
+const tr = (k, v) => el('tr', {}, el('th', {}, k), el('td', {class: 'n'}, v));
+const cls = v => v < -5e-4 ? 'bad' : 'good';
+const left = () => {
+  const box = $('#left');
+  const chk = (on, name, set, extra) => el('label', {class: 'lay'}, Object.assign(el('input', {type: 'checkbox', onchange: e => { set(e.target.checked); redraw(); }}), {checked: on}), extra, el('span', {style: 'font-family:var(--sans);font-size:14px'}, name));
+  const rows = LA.map((L, l) => !used[l] ? null : el('div', {class: 'lay', style: '--c:' + L.c, title: 'Double-click to show this layer alone', ondblclick: () => { const only = S.vis.every((v, k) => v === (k === l)); S.vis = LA.map((_, k) => only ? used[k] : k === l); sync(); }},
+    Object.assign(el('input', {type: 'checkbox', 'aria-label': L.n, onchange: e => { S.vis[l] = e.target.checked; sync(); }}), {checked: S.vis[l]}),
+    el('i', {style: 'background:' + (L.t === 1 ? 'repeating-linear-gradient(' + (L.h ? 135 : 45) + 'deg,' + L.c + ' 0 1.5px,' + L.c + '55 1.5px 5px)' : L.c + 'aa')}),
+    el('span', {onclick: () => { S.vis[l] = !S.vis[l]; sync(); }}, L.n), el('em', {}, L.t === 1 ? (L.h ? 'horizontal' : 'vertical') : 'cut'))).reverse();
+  const sync = () => { if (S.heat === 'wire') heatMap(); left(); redraw(); };
+  const opts = (sel, list, set) => Object.assign(el('select', {onchange: e => set(e.target.value)}, list.map(([v, s]) => el('option', {value: v}, s))), {value: sel});
+  const cl = [['kind', 'Function']];
+  if (slk.length) cl.push(['slack', 'Setup slack']);
+  (M.ir || []).forEach((n, k) => cl.push(['ir' + k, 'Voltage drop ' + n]));
+  if (isrc.some(v => v)) cl.push(['src', 'Added by the flow']);
+  const ht = [['', 'None'], ['cell', 'Cell density']];
+  if (route.some(r => r)) ht.push(['wire', 'Wire density']);
+  if (M.grt) ht.push(['grt', 'Global route usage']);
+  let key;
+  if (S.colour === 'kind') { const n = KIND.map(() => 0); for (const k of kind) n[k]++; key = el('ul', {class: 'key'}, KIND.map((s, k) => n[k] ? el('li', {}, el('i', {style: 'background:' + KCOL[k] + ';border:1px solid #fff3'}), s, el('b', {}, big(n[k]))) : null)); }
+  else if (S.colour === 'src') key = el('ul', {class: 'key'}, el('li', {}, el('i', {style: 'background:#33405a'}), 'From the netlist'), el('li', {}, el('i', {style: 'background:#d28e05'}), 'Added by the flow'));
+  else key = [el('div', {class: 'ramp', style: 'background:' + css(scale[3])}), el('div', {class: 'ends'}, el('span', {}, fx(scale[0], 2)), el('span', {}, scale[2]), el('span', {}, fx(scale[1], 2)))];
+  const keep = box.scrollTop;
+  box.replaceChildren(
+    el('h2', {}, 'Layers', el('span', {}, el('button', {onclick: () => { S.vis = used.slice(); sync(); }}, 'all'), ' ', el('button', {onclick: () => { S.vis = LA.map(() => false); sync(); }}, 'none'))), ...rows.filter(x => x),
+    el('h2', {}, 'Show'),
+    chk(S.route, 'Signal routes', v => S.route = v), chk(S.grid, 'Power grid', v => S.grid = v), chk(S.cells, 'Cells', v => S.cells = v), chk(S.fill, 'Fillers and taps', v => S.fill = v), chk(S.pins, 'Cell pins', v => S.pins = v), chk(S.names, 'Names', v => S.names = v),
+    nUse.some(u => u === 1) ? chk(S.tree, 'Clock tree', v => S.tree = v) : '',
+    el('h2', {}, 'Colour cells by'), opts(S.colour, cl, v => { S.colour = v; paint(); left(); redraw(); }), ...[key].flat(),
+    el('h2', {}, 'Heat map'), opts(S.heat, ht, v => { S.heat = v; heatMap(); left(); redraw(); }),
+    heat ? el('div', {}, el('div', {class: 'ramp', style: 'background:' + css(ramp)}), el('div', {class: 'ends'}, el('span', {}, '0'), el('span', {}, heat.unit), el('span', {}, heat.top)), el('div', {class: 'ends'}, 'highest tile ' + fx(heat.max, 0) + '%')) : '');
+  box.scrollTop = keep;
+};
+const tabs = () => {
+  const list = [];
+  if (slk.length) list.push(['timing', 'Timing']);
+  list.push(['object', 'Object'], ['report', 'Report']);
+  $('#tabs').replaceChildren(...list.map(([k, s]) => el('button', {role: 'tab', 'aria-selected': S.tab === k, onclick: () => { S.tab = k; tabs(); }}, s)));
+  const p = $('#pane');
+  p.replaceChildren(...{timing, object, report}[S.tab]().flat(9).filter(x => x));
+  p.scrollTop = 0;
+};
+const histogram = v => {
+  // Slack of every endpoint in picoseconds; zero is always the border of a bar.
+  if (!v.length) return null;
+  const lo = v[0], hi = v[Math.floor((v.length - 1) * .98)], span = Math.max(1, hi - Math.min(lo, 0));
+  let step = Math.pow(10, Math.floor(Math.log10(span / 8)));
+  for (const k of [2, 2.5, 2]) if (span / step > 26) step *= k;
+  step = Math.max(1, step);
+  const a = Math.floor(Math.min(lo, 0) / step), b = Math.max(a + 1, Math.floor(Math.max(hi, 0) / step) + 1), n = new Array(b - a).fill(0);
+  for (const s of v) n[Math.min(b - a - 1, Math.floor(s / step) - a)]++;
+  const w = 326, h = 112, top = Math.max(...n), bw = w / n.length, y = c => c ? Math.max(2, c / top * 78) : 0;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h); svg.setAttribute('class', 'hist'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Slack of ' + v.length + ' endpoints');
+  const add = (t, o, s) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in o) e.setAttribute(k, o[k]); if (s) e.textContent = s; svg.append(e); return e; };
+  n.forEach((c, i) => {
+    add('rect', {x: i * bw + .75, y: 92 - y(c), width: Math.max(1, bw - 1.5), height: y(c), fill: a + i < 0 ? '#ec5a56' : '#338ced'});
+    const hit = add('rect', {x: i * bw, y: 0, width: bw, height: 96, fill: '#fff0'});
+    const text = big(c) + (c === 1 ? ' endpoint, ' : ' endpoints, ') + fx((a + i) * step / 1000, 3) + (i === n.length - 1 && hi < v[v.length - 1] ? ' ns and more' : ' to ' + fx((a + i + 1) * step / 1000, 3) + ' ns');
+    hit.addEventListener('pointermove', e => tip(text, e));
+    hit.addEventListener('pointerleave', () => tip());
+  });
+  add('line', {x1: 0, x2: w, y1: 92.5, y2: 92.5, stroke: '#4a5262'});
+  if (a < 0) add('line', {x1: -a * bw, x2: -a * bw, y1: 4, y2: 97, stroke: '#9aa2b0', 'stroke-dasharray': '2 3'});
+  add('text', {x: 0, y: 108}, fx(a * step / 1000, 2));
+  if (a < 0 && -a * bw > 40 && -a * bw < w - 60) add('text', {x: -a * bw, y: 108, 'text-anchor': 'middle'}, '0');
+  add('text', {x: w, y: 108, 'text-anchor': 'end'}, fx(b * step / 1000, 2) + ' ns');
+  return svg;
+};
+const tip = (s, e) => { const t = $('#tip'); if (!s) { t.style.display = 'none'; return; } t.textContent = s; t.style.display = 'block'; t.style.left = Math.min(innerWidth - t.offsetWidth - 8, e.clientX + 12) + 'px'; t.style.top = e.clientY - 34 + 'px'; };
+const cellPins = p => el('span', {}, p[0] < 0 ? M.ports[p[1]][0] : MA[im[p[0]]].p[p[1]][0]);
+const timing = () => {
+  if (S.sel && S.sel.t === 'path') return pathView(M.paths[S.sel.i], S.sel.i);
+  const mm = S.mm, v = col(mm ? 'eh' : 'es'), bad = v.filter(s => s < 0).length;
+  const list = M.paths.map((p, i) => [p, i]).filter(q => q[0].m === mm);
+  return [
+    el('div', {class: 'seg'}, ['Setup', 'Hold'].map((s, k) => el('button', {'aria-pressed': mm === k, onclick: () => { S.mm = k; tabs(); }}, s))),
+    el('table', {}, tr('Worst slack', el('b', {class: cls(mm ? M.whs : M.wns)}, fx(mm ? M.whs : M.wns) + ' ns')), tr('Total negative slack', fx(mm ? M.ths : M.tns) + ' ns'), tr('Failing endpoints', big(bad) + ' of ' + big(v.length))),
+    el('h2', {}, 'Slack of all endpoints'), histogram(v),
+    el('h2', {}, 'Worst path of each endpoint'),
+    ...list.map(([p, i]) => { const e = p.p[p.p.length - 1]; return el('button', {class: 'path', onclick: () => select({t: 'path', i}, true)}, el('b', {class: cls(p.s)}, fx(p.s)), el('span', {}, pinName(e[0], e[1])), el('small', {}, p.g + ', ' + stages(p).length + ' stages')); }),
+    list.length ? null : el('p', {}, 'No constrained paths.')];
+};
+const stages = p => {
+  const out = [], v = p.p;
+  for (let i = Math.max(1, p.n); i < v.length; i++) {
+    const d = v[i][3] - v[i - 1][3];
+    if (v[i][7]) { const last = out[out.length - 1]; if (last && last.to === i - 1) Object.assign(last, {cell: d, out: v[i], to: i}); else out.push({wire: 0, cell: d, in: v[i - 1], out: v[i], to: i}); }
+    else out.push({wire: d, cell: 0, in: v[i], out: null, to: i});
+  }
+  return out;
+};
+const pathView = (p, id) => {
+  const st = stages(p), max = Math.max(...st.map(s => s.wire + s.cell), 1e-6), a = p.p[Math.max(0, p.n - 1)], e = p.p[p.p.length - 1];
+  const same = M.paths.map((q, i) => i).filter(i => M.paths[i].m === p.m), k = same.indexOf(id);
+  const go = d => () => { const n = same[k + d]; if (n !== undefined) select({t: 'path', i: n}, true); };
+  const clk = p.n > 0 ? p.p[p.n - 1][3] : 0;
+  return [
+    el('div', {class: 'seg'}, el('button', {onclick: () => select(null)}, 'All paths'), el('button', {onclick: go(-1)}, 'Previous'), el('button', {onclick: go(1)}, 'Next')),
+    el('h3', {class: cls(p.s)}, fx(p.s) + ' ns'), el('p', {}, (p.m ? 'hold' : 'setup') + ' slack, ' + p.g + ', path ' + (k + 1) + ' of ' + same.length),
+    el('table', {},
+      el('tr', {}, el('th', {}, 'From'), el('td', {class: 'm'}, link(pinName(a[0], a[1]), a[0] < 0 ? 'port' : 'cell', a[0] < 0 ? a[1] : a[0]))),
+      el('tr', {}, el('th', {}, 'To'), el('td', {class: 'm'}, link(pinName(e[0], e[1]), e[0] < 0 ? 'port' : 'cell', e[0] < 0 ? e[1] : e[0])))),
+    el('table', {}, tr('Data arrives', fx(p.a) + ' ns'), tr('Required by', fx(p.r) + ' ns'), tr('Launch edge', fx(p.lt) + ' ns'), p.n ? tr('Launch clock arrives', fx(clk) + ' ns') : null, p.id ? tr('Input delay', fx(p.id) + ' ns') : null, tr('Capture edge', fx(p.ct) + ' ns'),
+      tr('Capture clock latency', fx(p.cl) + ' ns'), tr(p.cn || (p.m ? 'hold time' : 'setup time'), fx(p.su) + ' ns'), p.un ? tr('Uncertainty', fx(p.un) + ' ns') : null, p.cr ? tr('Common path credit', fx(p.cr) + ' ns') : null),
+    el('h2', {}, 'Stages', el('span', {style: 'display:flex;gap:10px;font-weight:400'}, el('span', {}, el('i', {style: 'display:inline-block;width:10px;height:10px;border-radius:2px;background:#338ced;margin-right:4px'}), 'cell'), el('span', {}, el('i', {style: 'display:inline-block;width:10px;height:10px;border-radius:2px;background:#e76624;margin-right:4px'}), 'wire'))),
+    ...st.map(s => {
+      const q = s.out || s.in, inst = q[0];
+      return el('button', {class: 'stg', onclick: () => { const b = inst < 0 ? [...portAt(q[1]), ...portAt(q[1])] : [ix[inst], iy[inst], ix[inst] + iw(inst), iy[inst] + ih(inst)]; zoomTo(b, 1.3, 24 * (M.row || U)); }},
+        el('div', {}, el('span', {class: 'm'}, inst < 0 ? M.ports[q[1]][0] : IN[inst]), el('b', {}, fx(q[3]))),
+        el('div', {}, el('small', {}, inst < 0 ? 'port' : MA[im[inst]].n), el('small', {}, s.out ? cellPins(s.in) : cellPins(q), s.out ? ' to ' : '', s.out ? cellPins(s.out) : '', q[2] === 0 ? ' rise' : ' fall')),
+        el('div', {class: 'bar'}, s.cell > 0 ? el('i', {style: 'background:#338ced;width:' + s.cell / max * 100 + '%'}) : null, s.wire > 0 ? el('i', {style: 'background:#e76624;width:' + s.wire / max * 100 + '%'}) : null),
+        el('div', {}, el('small', {}, 'cell ' + fx(s.cell) + ', wire ' + fx(s.wire)), el('small', {}, s.out ? 'slew ' + fx(q[4]) + ', load ' + fx(q[5] * 1000, 1) + ' fF' + (q[6] ? ', fanout ' + q[6] : '') : 'slew ' + fx(q[4]))));
+    })];
+};
+const object = () => {
+  const s = S.sel;
+  if (!s || s.t === 'path') return [el('p', {}, 'Click a cell, a wire or a port in the layout, or use the search field.')];
+  if (s.t === 'cell') {
+    const i = s.i, m = MA[im[i]];
+    return [el('h3', {}, IN[i]), el('p', {}, m.n + (io[i] & 8 ? ', not placed' : '')),
+      el('table', {}, tr('Function', KIND[kind[i]]), tr('Lower left corner', fx(um(ix[i])) + ', ' + fx(um(iy[i])) + ' um'), tr('Orientation', ORI[io[i] & 7] + (io[i] & 16 ? ', fixed' : '')), tr('Size', fx(um(m.w)) + ' x ' + fx(um(m.h)) + ' um'),
+        slk.length && slk[i] < NONE ? tr('Worst setup slack', el('b', {class: cls(slk[i] / 1000)}, fx(slk[i] / 1000) + ' ns')) : null, isrc[i] ? tr('Origin', 'added by the flow') : null,
+        (M.ir || []).map((n, k) => { const d = col('ir' + k)[i]; return d >= 0 ? tr('Drop on ' + n, fx(d / 1000, 2) + ' mV') : null; })),
+      m.s.length ? el('h2', {}, 'Pins') : null,
+      el('table', {}, m.s.map(t => { const n = pinNet(i, t); return el('tr', {}, el('td', {class: 'm'}, m.p[t][0]), el('td', {}, DIR[m.p[t][1]]), el('td', {class: 'm'}, n < 0 ? 'open' : link(NN[n], 'net', n))); })),
+      el('p', {}, el('button', {onclick: () => select(s, true)}, 'Zoom to the cell'))];
+  }
+  if (s.t === 'port') {
+    const p = M.ports[s.i];
+    return [el('h3', {}, p[0]), el('p', {}, DIR[p[1]] + ' port'), el('table', {}, p[3] < 0 ? tr('Position', 'not placed') : [tr('Layer', LA[p[3]].n), tr('Centre', portAt(s.i).map(v => fx(um(v))).join(', ') + ' um')], p[2] >= 0 ? el('tr', {}, el('th', {}, 'Net'), el('td', {class: 'm n', style: 'white-space:normal'}, link(NN[p[2]], 'net', p[2]))) : null)];
+  }
+  const n = s.i, d = driverOf(n), all = [];
+  for (let k = no[n]; k < no[n + 1]; k++) if (k !== d) all.push(k);
+  const ln = LA.map(() => 0);
+  LA.forEach((L, l) => { if (L.t !== 1 || !route[l]) return; for (let i = 0; i < route[l].n; i++) if (route[l].id[i] === n) { const r = route[l].r, w = r[4 * i + 2] - r[4 * i], h = r[4 * i + 3] - r[4 * i + 1]; ln[l] += Math.max(w, h) - Math.min(w, h); } });
+  const pin = k => el('tr', {}, el('td', {class: 'm'}, link(pinName(npi[k], npt[k]), npi[k] < 0 ? 'port' : 'cell', npi[k] < 0 ? npt[k] : npi[k])), el('td', {class: 'n', style: 'white-space:normal'}, npi[k] < 0 ? 'port' : MA[im[npi[k]]].n));
+  const more = el('tbody', {}, all.slice(0, 40).map(pin));
+  return [el('h3', {}, NN[n]), el('p', {}, USE[nUse[n]] + ' net, ' + all.length + (all.length === 1 ? ' load' : ' loads')),
+    el('table', {}, LA.map((L, l) => ln[l] > 0 ? tr('Wire on ' + L.n, fx(um(ln[l]), 2) + ' um') : null), ln.some(v => v) ? tr('Wire in total', el('b', {}, fx(um(ln.reduce((a, b) => a + b, 0)), 2) + ' um')) : tr('Wires', nUse[n] === 2 || nUse[n] === 3 ? 'power grid' : 'not routed')),
+    d >= 0 ? [el('h2', {}, 'Driver'), el('table', {}, pin(d))] : null,
+    all.length ? [el('h2', {}, 'Loads'), el('table', {}, more), all.length > 40 ? el('p', {}, el('button', {onclick: e => { more.append(...all.slice(40, 2000).map(pin)); e.target.remove(); }}, 'Show all ' + all.length)) : null] : null,
+    el('p', {}, el('button', {onclick: () => select(s, true)}, 'Zoom to the net'))];
+};
+const report = () => {
+  const cnt = KIND.map(() => 0), area = KIND.map(() => 0);
+  for (let i = 0; i < nI; i++) { cnt[kind[i]]++; area[kind[i]] += um(MA[im[i]].w) * um(MA[im[i]].h); }
+  const real = area.reduce((a, v, k) => k === 4 ? a : a + v, 0), core = um(M.core[2] - M.core[0]) * um(M.core[3] - M.core[1]);
+  const bars = (rows, unit, c) => { const m = Math.max(...rows.map(r => r[1]), 1e-9); return rows.filter(r => r[1] > 0).map(r => el('div', {class: 'row'}, el('span', {class: 'm'}, r[0]), el('i', {style: 'width:' + r[1] / m * 100 + '%;background:' + (r[2] || c)}), el('b', {}, big(r[1]) + unit))); };
+  const cuts = LA.map((L, l) => [L.n, L.t === 2 && routeRaw[l] ? col('wvd').reduce((a, d) => a + (M.vias[d].c === l ? 1 : 0), 0) : 0]);
+  return [
+    el('h3', {}, M.design),
+    el('table', {}, tr('Die', fx(um(die[2] - die[0]), 2) + ' x ' + fx(um(die[3] - die[1]), 2) + ' um'), core > 0 ? tr('Core area', big(core) + ' um²') : null, tr('Cells without fillers', big(nI - cnt[4])), tr('Cell area without fillers', big(real) + ' um²'), core > 0 ? tr('Utilization', fx(real / core * 100, 1) + ' %') : null, tr('Nets', big(nN)), tr('Ports', big(M.ports.length)), M.wire ? tr('Wire length', big(M.wire) + ' um') : null, M.nvia ? tr('Vias', big(M.nvia)) : null),
+    el('h2', {}, 'Cells'), el('table', {}, el('tr', {}, el('th', {}, 'Function'), el('th', {class: 'n'}, 'Count'), el('th', {class: 'n'}, 'Area um²')), KIND.map((s, k) => cnt[k] ? el('tr', {}, el('td', {}, s), el('td', {class: 'n'}, big(cnt[k])), el('td', {class: 'n'}, big(area[k]))) : null)),
+    len.some(v => v) ? [el('h2', {}, 'Wire length per layer'), ...bars(LA.map((L, l) => [L.n, len[l], L.c]), ' um')] : null,
+    cuts.some(c => c[1]) ? [el('h2', {}, 'Vias per layer'), ...bars(cuts, '', '#aeb6c4')] : null,
+    M.clocks && M.clocks.length ? [el('h2', {}, 'Clocks'), M.clocks.map(c => el('table', {style: 'margin-bottom:10px'}, tr('Name', c.n), tr('Period', fx(c.t) + ' ns'), tr('Registers', big(c.k)), c.k ? [tr('Latency', fx(c.a) + ' to ' + fx(c.b) + ' ns'), tr('Skew', fx(c.b - c.a) + ' ns')] : null))] : null,
+    Object.keys(M.metrics).length ? el('details', {}, el('summary', {}, 'All metrics of the run'), el('table', {}, Object.entries(M.metrics).map(([k, v]) => el('tr', {}, el('td', {class: 'm'}, k), el('td', {class: 'n'}, String(v)))))) : null];
+};
+const figures = () => {
+  $('#name').replaceChildren(M.design, el('small', {}, 'HuePnR layout'));
+  const f = [];
+  let area = 0;
+  for (let i = 0; i < nI; i++) if (kind[i] !== 4) area += um(MA[im[i]].w) * um(MA[im[i]].h);
+  const core = um(M.core[2] - M.core[0]) * um(M.core[3] - M.core[1]);
+  if (slk.length && M.wns !== null) f.push(['Setup', fx(M.wns) + ' ns', cls(M.wns)]);
+  if (slk.length && M.whs !== null) f.push(['Hold', fx(M.whs) + ' ns', cls(M.whs)]);
+  f.push(['Cells', big(nI - kind.filter(k => k === 4).length)], ['Area', big(area) + ' um²']);
+  if (core > 0) f.push(['Utilization', fx(area / core * 100, 1) + ' %']);
+  if (M.wire) f.push(['Wire', big(M.wire) + ' um']);
+  $('#figs').replaceChildren(...f.map(([a, b, c]) => el('div', {}, el('dt', {}, a), el('dd', {class: c || ''}, b))));
+};
+
+// ---------------------------------------------------------------- input
+const stage = $('#stage'), fingers = new Map();
+let box = null, moved = 0, drag = null, pinch = 0;
+const world = e => { const b = stage.getBoundingClientRect(); return [V.x + ((e.clientX - b.left) * R - W / 2) / V.s, V.y - ((e.clientY - b.top) * R - H / 2) / V.s]; };
+const zoomAt = (e, f) => { const a = world(e); V.s = Math.max(20 * R / Math.max(die[2] - die[0], die[3] - die[1]), Math.min(2000 * R / U, V.s * f)); const b = world(e); V.x += a[0] - b[0]; V.y += a[1] - b[1]; redraw(); };
+const fit = () => zoomTo(die, 1.06);
+stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e, Math.exp(-Math.max(-120, Math.min(120, e.deltaMode ? e.deltaY * 30 : e.deltaY)) * .0032)); }, {passive: false});
+stage.addEventListener('contextmenu', e => e.preventDefault());
+stage.addEventListener('pointerdown', e => {
+  stage.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, e);
+  moved = 0;
+  drag = {b: e.button, x: e.clientX, y: e.clientY, w: world(e)};
+  if (S.measuring && e.button === 0) S.ruler = [drag.w, drag.w];
+  pinch = 0;
+});
+stage.addEventListener('pointermove', e => {
+  if (fingers.size === 2 && fingers.has(e.pointerId)) {
+    fingers.set(e.pointerId, e);
+    const [a, b] = [...fingers.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinch) zoomAt({clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2}, d / pinch);
+    pinch = d; moved = 99;
+    return;
+  }
+  const w = world(e);
+  if (drag && fingers.size) {
+    moved = Math.max(moved, Math.hypot(e.clientX - drag.x, e.clientY - drag.y));
+    if (S.measuring && drag.b === 0) { let q = w; if (e.shiftKey) q = Math.abs(w[0] - drag.w[0]) > Math.abs(w[1] - drag.w[1]) ? [w[0], drag.w[1]] : [drag.w[0], w[1]]; S.ruler = [drag.w, q]; redraw(); }
+    else if (drag.b === 2) { const r = stage.getBoundingClientRect(); box = [(drag.x - r.left) * R, (drag.y - r.top) * R, (e.clientX - r.left) * R, (e.clientY - r.top) * R]; redraw(); }
+    else if (moved > 3) { V.x += drag.w[0] - w[0]; V.y += drag.w[1] - w[1]; redraw(); }
+    return;
+  }
+  hover(w);
+});
+let hv = 0;
+const hover = w => {
+  $('#xy').textContent = fx(um(w[0])) + ', ' + fx(um(w[1])) + ' um';
+  cancelAnimationFrame(hv);
+  hv = requestAnimationFrame(() => {
+    const s = [];
+    if (heat) { const x = Math.floor((w[0] - heat.x0) / heat.d), y = Math.floor((w[1] - heat.y0) / heat.d); if (x >= 0 && y >= 0 && x < heat.nx && y < heat.ny) s.push(fx(heat.val[y * heat.nx + x], 0) + heat.unit); }
+    for (const h of pickAt(w[0], w[1]).slice(0, 4)) s.push(h.t + ' ' + (h.t === 'cell' ? IN[h.i] + ' (' + MA[im[h.i]].n + ')' : h.t === 'net' ? NN[h.i] : M.ports[h.i][0]));
+    $('#under').textContent = s.join('   ');
+  });
+};
+const up = e => {
+  fingers.delete(e.pointerId);
+  if (!drag) return;
+  if (box) { const a = world({clientX: drag.x, clientY: drag.y}), b = world(e); box = null; if (moved > 6) zoomTo([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])], 1); redraw(); }
+  else if (moved <= 3 && !S.measuring && drag.b === 0) {
+    const w = world(e), hits = pickAt(w[0], w[1]), same = lastPick && Math.hypot(lastPick.x - e.clientX, lastPick.y - e.clientY) < 4;
+    const k = same && hits.length ? (lastPick.k + 1) % hits.length : 0;
+    lastPick = {x: e.clientX, y: e.clientY, k};
+    select(hits[k] || null, false);
+  }
+  drag = null;
+};
+stage.addEventListener('pointerup', up);
+stage.addEventListener('pointercancel', e => { fingers.delete(e.pointerId); drag = box = null; });
+const measure = on => { S.measuring = on; if (!on) S.ruler = null; $('#rul').setAttribute('aria-pressed', on); redraw(); };
+$('#fit').onclick = fit;
+$('#rul').onclick = () => measure(!S.measuring);
+$('#png').onclick = () => { draw(); const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'); g.drawImage(cv, 0, 0); g.drawImage(ov, 0, 0); c.toBlob(b => { const a = el('a', {href: URL.createObjectURL(b), download: M.design + '.png'}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }); };
+for (const [b, k, o] of [['#bl', 'l', 'r'], ['#br', 'r', 'l']]) $(b).onclick = () => { document.body.classList.toggle(k); document.body.classList.remove(o); $('#bl').setAttribute('aria-pressed', document.body.classList.contains('l')); $('#br').setAttribute('aria-pressed', document.body.classList.contains('r')); };
+// Search over cells, nets and ports; every word has to appear in the name.
+const q = $('#q'), hits = $('#hits');
+q.addEventListener('input', () => {
+  const w = q.value.toLowerCase().split(/\s+/).filter(s => s), out = [];
+  if (w.length) for (const [t, list] of [['port', M.ports.map(p => p[0])], ['cell', IN], ['net', NN]]) for (let i = 0, k = 0; i < list.length && k < 30; i++) { const s = list[i].toLowerCase(); if (w.every(v => s.includes(v))) { out.push([t, i, list[i]]); k++; } }
+  out.sort((a, b) => a[2].length - b[2].length);
+  hits.replaceChildren(...out.map(([t, i, s]) => el('button', {onclick: () => { hits.style.display = 'none'; select({t, i}, true); }}, el('small', {}, t), el('span', {class: 'm'}, s))));
+  if (w.length && !out.length) hits.replaceChildren(el('p', {style: 'padding:6px 12px;margin:0;color:var(--dim)'}, 'No cell, net or port has this in its name.'));
+  hits.style.display = w.length ? 'block' : 'none';
+});
+q.addEventListener('keydown', e => { if (e.key === 'Enter' && hits.querySelector('button')) hits.querySelector('button').click(); if (e.key === 'Escape') { hits.style.display = 'none'; q.blur(); } e.stopPropagation(); });
+document.addEventListener('pointerdown', e => { if (!$('#find').contains(e.target)) hits.style.display = 'none'; });
+document.addEventListener('keydown', e => {
+  if (/INPUT|SELECT/.test(e.target.tagName) && e.target.type !== 'checkbox' || e.ctrlKey || e.metaKey) return;
+  const c = {clientX: stage.getBoundingClientRect().left + W / R / 2, clientY: stage.getBoundingClientRect().top + H / R / 2}, step = 60 * R / V.s;
+  const act = {f: fit, k: () => measure(!S.measuring), Escape: () => { measure(false); select(null); }, '/': () => q.focus(), '+': () => zoomAt(c, 1.4), '=': () => zoomAt(c, 1.4), '-': () => zoomAt(c, 1 / 1.4),
+    ArrowLeft: () => V.x -= step, ArrowRight: () => V.x += step, ArrowUp: () => V.y += step, ArrowDown: () => V.y -= step}[e.key];
+  if (act) { act(); e.preventDefault(); redraw(); return; }
+  if (/^[0-9]$/.test(e.key)) { const l = LA.findIndex(L => L.t === 1 && L.l === +e.key); if (e.key === '0') S.vis = used.slice(); else if (l >= 0 && used[l]) S.vis[l] = !S.vis[l]; left(); redraw(); }
+});
+const size = () => {
+  const b = stage.getBoundingClientRect(), first = !W, r = Math.min(2, devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(b.width * r)), h = Math.max(1, Math.round(b.height * r));
+  if (w === W && h === H) return;
+  if (W) V.s *= r / R;
+  W = cv.width = ov.width = w; H = cv.height = ov.height = h; R = r;
+  if (first) fit();
+  redraw();
+};
+paint();
+figures();
+left();
+tabs();
+note.remove();
+new ResizeObserver(size).observe(stage);
+size();
+window.layout = {S, V, M, select, redraw, zoomTo, left, paint, heatMap, tabs};  // for scripts in the console
+})().catch(e => { const n = document.querySelector('#note'); if (n) n.textContent = 'The viewer stopped: ' + e.message; throw e; });
+</script>
+</body>
+</html>

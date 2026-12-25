@@ -233,7 +233,13 @@ void registerSdc() {
   });
   addCmd("create_clock", G, "define a clock", {"-name", "-period", "-waveform", "-comment"}, {"-add"}, 0, 1, createClock);
   addCmd("create_generated_clock", G, "define a clock derived from another clock", {"-name", "-source", "-master_clock", "-divide_by", "-multiply_by", "-edges", "-duty_cycle", "-comment"}, {"-invert", "-add", "-combinational"}, 1, 1, createGenerated);
-  addCmd("set_propagated_clock", G, "use the real clock network delay", {}, {}, 1, -1, [](Args& a) { for (int c : clocksOrAll(a, 0)) sdc().clocks[c].propagated = true; logCmd(a); });
+  addCmd("set_propagated_clock", G, "use the real clock network delay", {}, {}, 1, -1, [](Args& a) {
+    int real = 0, ideal = 0;
+    // A virtual clock has no network, its latency stays what the constraints say.
+    for (int c : clocksOrAll(a, 0)) { if (sdc().clocks[c].pins.empty()) ideal++; else { sdc().clocks[c].propagated = true; real++; } }
+    if (ideal && !real) warn("SDC", 20, "virtual clocks cannot be propagated");
+    logCmd(a);
+  });
   addCmd("unset_propagated_clock", G, "return to ideal clocks", {}, {}, 1, -1, [](Args& a) { for (int c : clocksOrAll(a, 0)) sdc().clocks[c].propagated = false; logCmd(a); });
   addCmd("set_clock_latency", G, "ideal network or source latency", {"-clock"}, {"-source", "-rise", "-fall", "-min", "-max", "-early", "-late"}, 2, 2, [](Args& a) {
     double v = toNum(a.pos[0], "latency") * tu();

@@ -11,6 +11,13 @@ FLAGS    := -std=c++17 -Wall -Wextra -Isrc -I$(TCL_INC) -MMD -MP
 $(BUILD)/huepnr: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDFLAGS) $(TCL_LIB) -lpthread
 
+# The layout viewer is compiled in as a string.
+$(BUILD)/gen/viewer.inc: src/ui/viewer.html
+	@mkdir -p $(dir $@)
+	@{ printf 'R"HUEPNR('; cat $<; printf ')HUEPNR"'; } > $@
+$(BUILD)/src/ui/html.o: $(BUILD)/gen/viewer.inc
+$(BUILD)/src/ui/html.o: FLAGS += -I$(BUILD)/gen
+
 $(BUILD)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(FLAGS) $(CXXFLAGS) -c $< -o $@

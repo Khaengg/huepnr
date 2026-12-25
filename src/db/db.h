@@ -52,6 +52,7 @@ struct Layer {
   double cutRes = 0;        // ohm per cut
   double rPerUm = -1;       // ohm/um override from set_layer_rc
   double cPerUm = -1;       // pF/um override from set_layer_rc
+  double dcDensity = 0;     // DCCURRENTDENSITY AVERAGE: mA per um of width, or per cut
   // Antenna (per oxide 1 only).
   double antRatio = 0;                                   // ANTENNAAREARATIO / SIDE
   std::vector<std::pair<double, double>> antDiffPwl;     // allowed ratio versus diffusion area

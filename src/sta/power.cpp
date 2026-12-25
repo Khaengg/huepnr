@@ -24,8 +24,8 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
   if (fast == 0) fast = 10;
   if (perInst) perInst->assign(db.insts.size(), 0);
   PowerReport R;
-  // Two sweeps: register outputs follow their data pins in the second one.
-  for (int sweep = 0; sweep < 3; sweep++) {
+  // Register outputs follow their data pins from the second sweep on.
+  for (int sweep = 0; sweep < 8; sweep++) {
     for (int p : levelOrder()) {
       const Pin& P = db.pins[p];
       if (constVal_[p] != 2) { act[p] = 0; prob[p] = constVal_[p]; continue; }
@@ -63,8 +63,9 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
           else if (const LibPort* lp = port(x)) if (lp->dir == PinDir::INPUT && !lp->isPG && lp->name == "D") { dAct = act[x]; prob[p] = prob[x]; }
         }
         if (per <= 0) per = fast;
-        double lim = 1.0 / per;  // a register toggles at most once per cycle
-        act[p] = (float)(sweep == 0 || dAct < 0 ? defaultActivity / per : std::min(dAct, lim * 0.5));
+        // The output changes at most once per cycle, and only as often as the data has two values.
+        double lim = 2 * std::min(prob[p], 1 - prob[p]) / per;
+        act[p] = (float)(sweep == 0 || dAct < 0 ? defaultActivity / per : std::min(dAct, lim));
         continue;
       }
       const LibFunc& f = lc->ports[pt].func;

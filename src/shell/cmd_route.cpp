@@ -179,9 +179,10 @@ void registerRoute() {
     info("DRT", 13, "%d open nets", c);
     a.ret(strf("%d", c));
   });
-  addCmd("report_congestion", G, "use of the routing layers", {}, {}, 0, 0, [](Args&) {
+  addCmd("report_congestion", G, "use of the routing layers; -map_file writes demand and capacity of every tile", {"-map_file"}, {}, 0, 0, [](Args& a) {
     if (!app().grt.ready()) throw Error("run global_route first");
     app().grt.report();
+    if (a.has("-map_file")) app().grt.writeMap(a.str("-map_file"));
   });
 }
 

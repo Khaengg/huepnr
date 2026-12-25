@@ -4,6 +4,7 @@
 
 #include "io/io.h"
 #include "shell/shell.h"
+#include "ui/html.h"
 #include "util/log.h"
 #include "util/parallel.h"
 
@@ -56,6 +57,16 @@ void registerIo() {
   addCmd("write_gds", G, "write the layout as GDSII; -merge lists the GDS files of the libraries", {"-layer_map", "-merge"}, {}, 1, 1, gds);
   addCmd("write_verilog", G, "write the netlist", {"-remove_cells"}, {"-include_pwr_gnd"}, 1, 1, [](Args& a) { writeVerilog(db(), a.pos[0], a.flag("-include_pwr_gnd"), a.list("-remove_cells")); });
   addCmd("write_cdl", G, "write a SPICE netlist for LVS; -masters lists the CDL files of the libraries", {"-masters"}, {"-include_fillers"}, 1, 1, [](Args& a) { writeCdl(db(), a.pos[0], a.list("-masters"), a.flag("-include_fillers")); });
+  addCmd("write_html", G, "write a layout viewer that opens in a web browser: cells, wires, timing paths, heat maps", {"-paths", "-title", "-page"}, {}, 1, 1, [](Args& a) {
+    HtmlOptions o;
+    o.file = a.pos[0];
+    o.paths = a.integer("-paths", 50);
+    o.title = a.str("-title");
+    o.page = a.str("-page");
+    o.ir = &irMaps();
+    size_t n = writeHtml(db(), sta(), app().grt, o);
+    info("GUI", 6, "wrote %s, %.1f MB", o.file.c_str(), n / 1048576.0);
+  });
   addCmd("write_guides", G, "write the global routing guides", {}, {}, 1, 1, [](Args& a) { writeGuides(db(), a.pos[0]); });
   addCmd("read_guides", G, "read routing guides", {}, {}, 1, 1, [](Args& a) { readGuides(db(), a.pos[0]); });
 

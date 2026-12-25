@@ -1,6 +1,7 @@
 // HuePnR - Tcl shell: command registration, argument parsing and object lookup.
 #pragma once
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,8 @@ void registerOpt();
 
 // Layers and adjustments set by the user for global routing.
 GrtOptions& grtOptions();
+// IR drop per instance of the last analyze_power_grid runs, by net name.
+std::map<std::string, std::vector<float>>& irMaps();
 // Used by placement: global route of the current locations as a congestion estimate.
 bool congestionEstimate(int& nx, int& ny, std::vector<float>& ratio);
 

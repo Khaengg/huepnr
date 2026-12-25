@@ -1,9 +1,12 @@
 // Physical implementation commands.
+#include <fstream>
+#include <sstream>
 #include <cmath>
 #include <map>
 
 #include "dpl/dpl.h"
 #include "fp/fp.h"
+#include "fp/irdrop.h"
 #include "gpl/gpl.h"
 #include "shell/shell.h"
 #include "util/log.h"
@@ -214,8 +217,56 @@ static void registerPower() {
     if (!pdn().gc.empty()) globalConnect(db(), pdn());
     generatePdn(db(), pdn());
   });
+  addCmd("analyze_power_grid", G, "static IR drop of a supply net; the current comes from report_power, the supply feeds both ends of the top straps or the points of -vsrc (x y ?drop? in um and V)", {"-net", "-voltage", "-vsrc", "-voltage_file"}, {}, 0, 0, [](Args& a) {
+    IrOptions o;
+    std::string net = a.str("-net");
+    o.net = net.empty() ? pdn().power : db().findNet(net);
+    if (o.net < 0 || !isPG(db().nets[o.net].use)) throw Error("-net needs a power or ground net");
+    if (!sta().hasLib()) throw Error("read a Liberty library first");
+    o.voltage = a.num("-voltage", sta().corners[0].libs[0]->voltage);
+    sta().computePower(&o.power);
+    if (a.has("-vsrc")) {
+      std::ifstream f(a.str("-vsrc"));
+      if (!f) throw Error("cannot read " + a.str("-vsrc"));
+      std::string line;
+      while (std::getline(f, line)) {
+        if (line.find('#') != std::string::npos) line.resize(line.find('#'));
+        std::istringstream is(line);
+        double x, y, d = 0;
+        if (!(is >> x >> y)) continue;
+        is >> d;
+        o.sources.push_back({Point(db().toDbu(x), db().toDbu(y)), d});
+      }
+    }
+    IrResult r = analyzeIr(db(), o);
+    const std::string& nm = db().nets[o.net].name;
+    out("IR drop of net %s", nm.c_str());
+    out("  supply voltage   %.3f V at %d points", o.voltage, r.sources);
+    out("  total current    %.4g mA", r.current);
+    out("  worst drop       %.3f mV (%.2f%%)%s", r.worst * 1e3, 100 * r.worst / o.voltage, r.worstInst >= 0 ? (" at " + db().insts[r.worstInst].name).c_str() : "");
+    out("  average drop     %.3f mV", r.average * 1e3);
+    out("  network          %d nodes, %d resistors, %d iterations, residual %.1e", r.nodes, r.resistors, r.iterations, r.residual);
+    out("  %-8s %14s %14s %8s", "layer", "worst density", "limit", "over");
+    for (auto& y : r.layers) {
+      const Layer& L = db().tech.layers[y.layer];
+      out("  %-8s %9.4f %-5s %8s %13d", L.name.c_str(), y.maxDensity, L.isCut() ? "mA/cut" : "mA/um", y.limit > 0 ? strf("%.3f", y.limit).c_str() : "-", y.over);
+    }
+    if (r.floating) warn("IR", 3, "%d cells have no path to the supply of %s", r.floating, nm.c_str());
+    if (a.has("-voltage_file")) {
+      FILE* f = fopen(a.str("-voltage_file").c_str(), "w");
+      if (!f) throw Error("cannot write " + a.str("-voltage_file"));
+      fprintf(f, "# instance x y drop_mV\n");
+      for (size_t i = 0; i < r.drop.size(); i++) if (r.drop[i] >= 0) { Point c = db().instBox((int)i).center(); fprintf(f, "%s %.3f %.3f %.4f\n", db().insts[i].name.c_str(), db().toUm(c.x), db().toUm(c.y), r.drop[i] * 1e3); }
+      fclose(f);
+    }
+    metric("ir_drop_worst_mv_" + nm, r.worst * 1e3);
+    irMaps()[nm] = r.drop;
+    a.ret(strf("%.6g", r.worst * 1e3));
+  });
   addCmd("check_power_grid", G, "look for shorts and opens in the power grid", {"-net"}, {}, 0, 0, [](Args& a) { a.ret(strf("%d", checkPowerGrid(db(), true))); });
 }
+
+std::map<std::string, std::vector<float>>& irMaps() { static std::map<std::string, std::vector<float>> m; return m; }
 
 static GplOptions& gplOpt() { static GplOptions o; return o; }
 

@@ -14,6 +14,7 @@ namespace hue {
 
 // Demand above the capacity that is tolerated because it comes from via metal.
 static const float kViaSlack = 0.5f;
+static const float kBusy = 0.6f;  // share of the capacity from which a tile counts as busy
 
 Rect GlobalRouter::tileRect(int x, int y) const {
   Rect r(org_.x + x * tile_, org_.y + y * tile_, org_.x + (x + 1) * tile_, org_.y + (y + 1) * tile_);
@@ -104,8 +105,43 @@ void GlobalRouter::setup(const GrtOptions& o) {
   // Whole tracks: a layer with one or two tracks per tile would otherwise look overfull with one net.
   for (int l = 1; l <= L_; l++) for (float& c : cap_[l]) c = std::floor(c + 0.5f);
   routes_.assign(db_.nets.size(), {});
+  addLocalDemand();
   if (opt_.verbose) {
     info("GRT", 5, "%d x %d tiles of %.2f um, signal layers %s to %s", nx_, ny_, db_.toUm(tile_), T.rl(opt_.minLevel).name.c_str(), T.rl(opt_.maxLevel).name.c_str());
+  }
+}
+
+// Wires inside one tile never cross a tile edge, so the routes do not show them. They still fill
+// tracks of the two lowest layers, which matters where many small cells sit together.
+void GlobalRouter::addLocalDemand() {
+  static const float kStub = getenv("STUB") ? atof(getenv("STUB")) : 0.f;
+  if (kStub < 0) return;
+  int lh = 0, lv = 0;
+  for (int l = opt_.minLevel; l <= opt_.maxLevel; l++) { int& q = horiz_[l] ? lh : lv; if (!q) q = l; }
+  auto add = [&](int l, int x, int y, double um) {
+    float f = 0.5f * (float)(um / tile_);
+    size_t e = id(x, y);
+    dem_[l][e] += f;
+    if (horiz_[l] ? x > 0 : y > 0) dem_[l][horiz_[l] ? e - 1 : e - nx_] += f;
+  };
+  std::vector<std::pair<size_t, Rect>> box;
+  for (auto& N : db_.nets) {
+    if (N.dead || isPG(N.use) || N.pins.size() < 2) continue;
+    box.clear();
+    for (int q : N.pins) {
+      if (!db_.pinPlaced(q)) continue;
+      Point c = db_.pinLoc(q);
+      size_t t = id(tx(c.x), ty(c.y));
+      size_t i = 0;
+      while (i < box.size() && box[i].first != t) i++;
+      if (i == box.size()) box.emplace_back(t, Rect(c.x, c.y, c.x, c.y)); else box[i].second.merge(c);
+    }
+    for (auto& b : box) {
+      int x = (int)(b.first % nx_), y = (int)(b.first / nx_);
+      double stub = box.size() > 1 ? kStub * tile_ : 0;
+      add(lh, x, y, b.second.w() + stub);
+      add(lv, x, y, b.second.h() + stub);
+    }
   }
 }
 
@@ -115,6 +151,9 @@ float GlobalRouter::edgeCost(int l, size_t e) const {
   float x = c + kViaSlack - (d + 1);  // tracks left after adding this wire
   float over = x > 5 ? 0.f : 1.f / (1.f + std::exp(2.5f * x + 1.f));
   float lin = x < 0 ? -x : 0.f;
+  // The detailed router needs room to swap tracks, so wires avoid busy tiles before they are full.
+  float busy = (d + 1) / (c + kViaSlack) - kBusy;
+  if (busy > 0) lin += 0.5f * busy * busy / ((1 - kBusy) * (1 - kBusy)) * softW_ / (float)overW_;
   return 1.f + (float)overW_ * (3.f * over + 3.f * lin) + (x < 0.5f ? hist_[l][e] : 0.3f * hist_[l][e]);
 }
 float GlobalRouter::wireCost(int l, int x1, int y1, int x2, int y2) const {
@@ -487,6 +526,18 @@ void GlobalRouter::report() const {
     tc += c; td += d; to += o;
   }
   out("%-15s %12.0f %12.0f %7.1f%% %10.1f", "Total", tc, td, tc > 0 ? 100 * td / tc : 0, to);
+}
+
+void GlobalRouter::writeMap(const std::string& file) const {
+  FILE* f = fopen(file.c_str(), "w");
+  if (!f) fail("GRT", 24, "cannot write %s", file.c_str());
+  fprintf(f, "# x0 y0 x1 y1 (um) layer demand capacity (tracks)\n");
+  for (int l = opt_.minLevel; l <= L_; l++)
+    for (int y = 0; y < ny_; y++) for (int x = 0; x < nx_; x++) {
+      Rect r = tileRect(x, y);
+      fprintf(f, "%.3f %.3f %.3f %.3f %s %.1f %.0f\n", db_.toUm(r.lx), db_.toUm(r.ly), db_.toUm(r.hx), db_.toUm(r.hy), db_.tech.rl(l).name.c_str(), dem_[l][id(x, y)], cap_[l][id(x, y)]);
+    }
+  fclose(f);
 }
 
 void GlobalRouter::congestionMap(std::vector<float>& r) const {

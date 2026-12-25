@@ -143,7 +143,8 @@ class LefReader {
         } else if (lx_.isNum()) L.antDiffPwl = {{0.0, lx_.num()}};
         lx_.skipStmt();
       } else if (k == "PROPERTY") property(L);
-      else if (k == "ACCURRENTDENSITY" || k == "DCCURRENTDENSITY") lx_.skipStmt();
+      else if (k == "DCCURRENTDENSITY") { if (lx_.accept("AVERAGE") && lx_.isNum()) L.dcDensity = lx_.num(); lx_.skipStmt(); }
+      else if (k == "ACCURRENTDENSITY") lx_.skipStmt();
       else lx_.skipStmt();
     }
     t_.layers[id] = L;
