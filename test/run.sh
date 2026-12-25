@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs the regression tests: test/run.sh [binary] [name pattern]
-cd "$(dirname "$0")"
-bin=$(realpath "${1:-../build/huepnr}")
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$(realpath "${1:-$here/../build/huepnr}") && [ -x "$bin" ] || { echo "no program at ${1:-build/huepnr}, run make first"; exit 1; }
+cd "$here"
 pattern=${2:-*}
 export HUEPNR_TMP=$(mktemp -d)
 trap 'rm -rf "$HUEPNR_TMP"' EXIT
