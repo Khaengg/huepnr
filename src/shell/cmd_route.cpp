@@ -39,13 +39,15 @@ bool congestionEstimate(int& nx, int& ny, std::vector<float>& ratio) {
   nx = g->nx();
   ny = g->ny();
   g->routabilityMap(ratio);
+  g->usage(sta().par.crowd);
   return true;
 }
 
 static void useGlobalParasitics() {
   Parasitics& P = sta().par;
   P.setDefaultWireRc();
-  P.builder = [](int net, RcTree& t) { return app().grt.buildRc(net, t); };
+  P.builder = [](int net, RcTree& t) { return app().grt.buildRc(net, t, sta().par); };
+  app().grt.usage(P.crowd);
   P.mode = Parasitics::GLOBAL;
   P.invalidateAll();
   sta().invalidate();

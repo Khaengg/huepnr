@@ -68,7 +68,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   std::vector<std::vector<int>> child(n);
   for (size_t v = 1; v < n; v++) child[par[v]].push_back((int)v);
 
-  const WireRc& w = N.use == Use::CLOCK ? sta_.par.clock : sta_.par.signal;
+  const WireRc w = sta_.par.wireOf(net);
   const double span = sta_.slewSpan();
   const double slewScale = kSlew / span * 1.0;  // wire transition in library units per Elmore delay
   double slewMax = kUnset;

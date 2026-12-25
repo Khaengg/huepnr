@@ -393,7 +393,7 @@ int Resizer::repairHold(const RszOptions& o) {
         if (db_.pinPlaced(p)) box.merge(db_.pinLoc(p));
       }
       if (box.isEmpty()) continue;
-      cl += (db_.toUm(box.w()) + db_.toUm(box.h())) * sta_.par.signal.c;
+      cl += (db_.toUm(box.w()) + db_.toUm(box.h())) * sta_.par.wireOf(db_.pins[g.pins[0]].net).c;
       double slew = sta_.pinSlew(g.pins[0], MIN), slewMax = sta_.slewLimit(g.pins[0]) * slewKeep_;
       const Buf* pick = nullptr;
       double pd = 0;

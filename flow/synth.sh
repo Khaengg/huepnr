@@ -4,8 +4,8 @@
 #   flow/synth.sh <platform> <design> [clock period in ps]
 #
 # The netlists of all examples are in the repository already, so Yosys is needed only to change a
-# design. The folder <design> has a file synth.cfg with the top module, the sources and the clock
-# period given to ABC for every platform.
+# design. The folder <design> has a file synth.cfg with the top module, the sources, the clock period
+# given to ABC for every platform, and optionally the kind of mapping (map=speed or map=area).
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -ge 2 ] || { sed -n '2,9p' "$0" | cut -c3-; exit 1; }
@@ -14,7 +14,7 @@ dir=$2
 [ -d "$dir" ] || dir=$root/examples/$2
 command -v yosys > /dev/null || { echo "yosys is not installed"; exit 1; }
 
-top= files= include= defines=
+top= files= include= defines= map=
 declare -A period
 . "$dir/synth.cfg"
 ps=${3:-${period[$platform]}}
@@ -35,8 +35,13 @@ awk -v skip="$skip" '
   /^[ \t]*cell[ \t]*\(/ { n = $0; sub(/^[^(]*\([ \t"]*/, "", n); sub(/[ \t"]*\).*/, "", n); drop = n ~ skip; depth = 0; on = 1 }
   { if (on) { line = $0; o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c; if (!drop) print; if (depth <= 0 && o + c > 0) { on = 0; drop = 0 } } else print }
 ' "$lib" > "$work/synth.lib"
-# Mapping for speed first; upsize and dnsize then trade the rest of the period for area.
-script='+strash;dch;map,-B,0.9;topo;buffer,-c;upsize,{D};dnsize,{D};stime,-p'
+# Technology mapping: "speed" suits long carry chains, "area" makes smaller netlists with less wire.
+case ${map:-area} in
+  speed) script='+strash;dch;map,-B,0.9' ;;
+  area) script='+&get,-n;&st;&dch;&nf;&put' ;;
+  *) echo "map has to be speed or area"; exit 1 ;;
+esac
+script="$script;buffer,-c;topo;upsize,{D};dnsize,{D};stime,-p"
 printf 'set_driving_cell %s\nset_load %s [all_outputs]\n' $driver $load > "$work/abc.constr"
 
 mkdir -p "$dir/netlist"

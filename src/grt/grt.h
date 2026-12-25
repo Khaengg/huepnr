@@ -28,7 +28,7 @@ class GlobalRouter {
     int16_t x1, y1, x2, y2;
     int8_t l1, l2;
   };
-  struct Route { std::vector<Seg> segs; bool ok = false; };
+  struct Route { std::vector<Seg> segs; bool ok = false; uint64_t key = 0; };  // key: the pins it connects
 
   void setup(const GrtOptions& o);       // tiles and capacities from the current layout
   void routeAll();
@@ -55,10 +55,12 @@ class GlobalRouter {
   void routabilityMap(std::vector<float>& ratio) const;  // above 1 where detailed routing gets stuck
   void writeMap(const std::string& file) const;  // demand and capacity of every tile and layer
   // Per-net RC tree from pin locations with the layers and the detour of the global route.
-  bool buildRc(int net, RcTree& t) const;
+  bool buildRc(int net, RcTree& t, const Parasitics& par) const;
+  void usage(Crowding& c) const;         // share of the bare tracks in use per tile
   int64_t wireLength(int net) const;     // dbu, from tile centres
 
  private:
+  uint64_t pinKey(int net) const;
   struct Pt { int x, y, lo, hi; };       // tile with the pin levels that have to be reached
   Db& db_;
   GrtOptions opt_;

@@ -61,7 +61,8 @@ proc pdk_wire_rc {} {
   set_layer_rc -layer metal8  -resistance 1.87501e-04 -capacitance 9.45346e-02
   set_layer_rc -layer metal9  -resistance 3.74996e-05 -capacitance 1.06091e-01
   set_layer_rc -layer metal10 -resistance 3.75000e-05 -capacitance 7.37095e-01
-  set_wire_rc -signal -layer metal3
+  # Mix of the layers that signals use, at 30% track usage; fitted to extracted designs.
+  set_wire_rc -signal -resistance 2.35e-03 -capacitance 1.17e-01
   set_wire_rc -clock  -layer metal5
 }
 

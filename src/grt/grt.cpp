@@ -248,6 +248,7 @@ void GlobalRouter::patternRoute(int net) {
   R.ok = false;
   if (!collect(net, p, lo, hi)) return;
   R.ok = true;
+  R.key = pinKey(net);
   if (p.size() == 1) {
     int a = std::min(p[0].lo, lo), b = std::max(p[0].hi, std::min(hi, lo + 1));
     R.segs.push_back({(int16_t)p[0].x, (int16_t)p[0].y, (int16_t)p[0].x, (int16_t)p[0].y, (int8_t)a, (int8_t)b});
@@ -438,6 +439,7 @@ bool GlobalRouter::mazeRoute(int net, int margin) {
   if (p.size() == 1) R.segs.push_back({(int16_t)p[0].x, (int16_t)p[0].y, (int16_t)p[0].x, (int16_t)p[0].y, (int8_t)std::min(p[0].lo, lo), (int8_t)std::max(p[0].hi, std::min(hi, lo + 1))});
   normalize(R, horiz_);
   R.ok = true;
+  R.key = pinKey(net);
   addRoute(R, 1);
   return true;
 }
@@ -588,55 +590,48 @@ int64_t GlobalRouter::wireLength(int net) const {
   return s;
 }
 
-bool GlobalRouter::buildRc(int net, RcTree& t) const {
-  const Net& N = db_.nets[net];
-  size_t np = N.pins.size();
-  if (np < 2) return true;
-  if (net >= (int)routes_.size() || !routes_[net].ok) return false;
+uint64_t GlobalRouter::pinKey(int net) const {
+  uint64_t h = 0;
+  for (int p : db_.nets[net].pins) { uint64_t x = (uint64_t)p + 1; x *= 0x9e3779b97f4a7c15ull; h += x ^ (x >> 31); }
+  return h;
+}
+
+void GlobalRouter::usage(Crowding& c) const {
+  c.nx = nx_;
+  c.ny = ny_;
+  c.tile = tile_;
+  c.org = org_;
+  c.use.assign((size_t)nx_ * ny_, 0);
+  for (size_t e = 0; e < c.use.size(); e++) {
+    float d = 0, k = 0;
+    for (int l = opt_.minLevel; l <= opt_.maxLevel; l++) { d += dem_[l][e]; k += cap_[l][e] / (1 - share_[l]); }
+    c.use[e] = d / std::max(1.f, k);
+  }
+}
+
+bool GlobalRouter::buildRc(int net, RcTree& t, const Parasitics& par) const {
+  // A net that changed its pins since it was routed falls back to the estimate from the placement.
+  if (net >= (int)routes_.size() || !routes_[net].ok || routes_[net].key != pinKey(net)) return false;
   const Tech& T = db_.tech;
   std::vector<double> len(L_ + 1, 0);
-  double tot = 0;
-  int top = opt_.minLevel;
-  for (auto& g : routes_[net].segs) {
-    if (g.l1 != g.l2) continue;
+  double tot = 0, r = 0, rv = 0;
+  for (auto& g : routes_[net].segs) if (g.l1 == g.l2) {
     double d = std::abs(g.x1 - g.x2) + std::abs(g.y1 - g.y2);
     len[g.l1] += d;
     tot += d;
-    top = std::max<int>(top, g.l1);
   }
-  double r = 0, c = 0;
-  if (tot > 0) {
-    for (int l = 1; l <= L_; l++) if (len[l] > 0) { r += len[l] / tot * Parasitics::layerR(T.rl(l), T); c += len[l] / tot * Parasitics::layerC(T.rl(l), T); }
-  } else {
-    for (int l = opt_.minLevel; l <= std::min(L_, opt_.minLevel + 1); l++) { r += 0.5 * Parasitics::layerR(T.rl(l), T); c += 0.5 * Parasitics::layerC(T.rl(l), T); }
-  }
-  std::vector<Point> pts(np);
-  int drv = db_.netDriver(net), di = 0;
-  for (size_t i = 0; i < np; i++) { if (!db_.pinPlaced(N.pins[i])) return false; pts[i] = db_.pinLoc(N.pins[i]); if (N.pins[i] == drv) di = (int)i; }
-  std::swap(pts[0], pts[di]);
-  SteinerTree S = steinerTree(pts);
-  double sl = (double)S.length(), k = 1;
-  if (sl > 4.0 * tile_) k = std::max(1.0, std::min(3.0, tot * tile_ / sl));
-  // Via stack resistance from the pin layer to the layers used most.
-  double rv = 0;
   int typ = opt_.minLevel;
-  double bl = 0;
-  for (int l = 1; l <= L_; l++) if (len[l] > bl) { bl = len[l]; typ = l; }
-  for (int l = 1; l < typ; l++) if (T.cuts[l] >= 0) rv += Parasitics::viaR(T.layers[T.cuts[l]]);
-  double um = 1.0 / T.dbu;
-  std::vector<int> ord = S.topoOrder(), nid(S.pts.size(), -1);
-  int root = t.addNode(-1, 0, 0);
-  int first = t.addNode(root, rv, 0);
-  t.pinNode.assign(np, 0);
-  for (int v : ord) {
-    if (S.parent[v] < 0) { nid[v] = first; continue; }
-    double L = manhattan(S.pts[v], S.pts[S.parent[v]]) * um * k;
-    t.c[nid[S.parent[v]]] += (float)(L * c / 2);
-    nid[v] = t.addNode(nid[S.parent[v]], L * r, L * c / 2);
+  for (int l = 1; l <= L_; l++) {
+    if (tot > 0) r += len[l] / tot * Parasitics::layerR(T.rl(l), T);
+    else if (l == opt_.minLevel || l == opt_.minLevel + 1) r += 0.5 * Parasitics::layerR(T.rl(l), T);
+    if (len[l] > len[typ]) typ = l;
   }
-  for (size_t i = 0; i < np; i++) t.pinNode[i] = i == 0 ? root : t.addNode(nid[i], rv, 0);
-  std::swap(t.pinNode[0], t.pinNode[di]);
-  return true;
+  // Via stack from the pin to the layer used most.
+  for (int l = 1; l < typ; l++) if (T.cuts[l] >= 0) rv += Parasitics::viaR(T.layers[T.cuts[l]]);
+  // Lengths between tile centres are coarse: only a clear detour counts.
+  WireRc w = db_.nets[net].use == Use::CLOCK ? par.clock : par.signal;
+  w.r = r;
+  return par.estimate(net, t, w, (tot - 4) * db_.toUm(tile_), rv);
 }
 
 void GlobalRouter::fillGuides() {

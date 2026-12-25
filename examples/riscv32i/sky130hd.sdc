@@ -1,5 +1,5 @@
 # Single-cycle RV32I processor on SKY130 HD. Times in ns, capacitances in pF.
-set period 13
+set period 13.5
 create_clock -name clk -period $period [get_ports clk]
 set_clock_uncertainty [expr {$period * 0.02}] [get_clocks clk]
 set_input_delay  [expr {$period * 0.3}] -clock clk [all_inputs -no_clocks]

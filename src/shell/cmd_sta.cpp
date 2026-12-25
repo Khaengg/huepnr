@@ -183,7 +183,13 @@ void registerSta() {
     Parasitics& P = sta().par;
     if (a.flag("-none")) P.mode = Parasitics::ZERO;
     else if (a.flag("-global_routing")) P.mode = Parasitics::GLOBAL;
-    else P.mode = Parasitics::PLACEMENT;
+    else {
+      P.mode = Parasitics::PLACEMENT;
+      // Wires in crowded areas have more capacitance.
+      int x, y;
+      std::vector<float> r;
+      if (db().hasPlacement() && !db().tracks.empty()) congestionEstimate(x, y, r); else P.crowd = Crowding();
+    }
     P.setDefaultWireRc();
     P.invalidateAll();
     sta().invalidate();

@@ -207,7 +207,7 @@ int Resizer::repairDesign(const RszOptions& o) {
   int changed = 0, left = 0, first = -1;
   auto length = [&](int n) {
     const RcTree& t = sta_.par.tree(n);
-    double c = sta_.par.signal.c;
+    double c = sta_.par.wireOf(n).c;
     return c > 0 ? t.wireCap() / c : 0;
   };
   auto violates = [&](int n) {

@@ -30,12 +30,31 @@ struct WireRc {
   double c = 0;  // pF per micron
 };
 
+// Share of the tracks in use on a grid of tiles. Wires in a crowded area have closer neighbours and
+// so more capacitance.
+struct Crowding {
+  int nx = 0, ny = 0, tile = 0;
+  Point org;
+  std::vector<float> use;
+  static constexpr float kNominal = 0.3f;  // usage at which the capacitance of a layer is meant
+  float at(const Point& p) const {
+    if (use.empty()) return kNominal;
+    int x = std::max(0, std::min(nx - 1, (p.x - org.x) / tile)), y = std::max(0, std::min(ny - 1, (p.y - org.y) / tile));
+    return use[(size_t)y * nx + x];
+  }
+  // Factor on the capacitance of an L-shaped wire, averaged over both ways round.
+  double factor(const Point& a, const Point& b) const;
+};
+
 class Parasitics {
  public:
   enum Mode { ZERO, PLACEMENT, GLOBAL, EXTRACTED };
   explicit Parasitics(Db& db) : db_(db) {}
   Mode mode = ZERO;
   WireRc signal, clock;
+  Crowding crowd;
+  // Wire model for new wires of a net, with the crowding around its pins.
+  WireRc wireOf(int net) const;
   bool userSignal = false, userClock = false;
   // Average of the routing layers, or the layer picked with set_wire_rc.
   void setDefaultWireRc();
@@ -50,9 +69,11 @@ class Parasitics {
   void setTree(int net, RcTree t);
   // Hook that builds a tree from routes (set by the router or extractor).
   std::function<bool(int, RcTree&)> builder;
+  // Steiner tree with a wire model. A longer routed length (um) stretches it; via is the resistance of
+  // the way from a pin to the wire.
+  bool estimate(int net, RcTree& t, const WireRc& w, double routed = 0, double via = 0) const;
 
  private:
-  void estimate(int net, RcTree& t);
   Db& db_;
   std::vector<RcTree> trees_;
   std::vector<char> valid_;

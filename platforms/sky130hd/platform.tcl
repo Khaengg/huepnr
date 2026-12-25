@@ -66,7 +66,8 @@ proc pdk_wire_rc {} {
   set_layer_rc -via via2   -resistance 3.368786e-3
   set_layer_rc -via via3   -resistance 0.376635e-3
   set_layer_rc -via via4   -resistance 0.00580e-3
-  set_wire_rc -signal -layer met1
+  # Mix of the layers that signals use, at 30% track usage; fitted to extracted designs.
+  set_wire_rc -signal -resistance 7.7e-04 -capacitance 1.68e-04
   set_wire_rc -clock  -layer met3
 }
 
