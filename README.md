@@ -100,6 +100,11 @@ finds at the end.
 | `aes` | SKY130HD | 10,954 | 4.8 | 0.054 | 0.359 | 35 | 515.5 | 0 | 58 |
 | `picorv32` | SKY130HD | 17,705 | 12.5 | 0.387 | 0.121 | 41 | 666.4 | 0 | 58 |
 
+About 60 more runs with other clock periods and utilizations show how dense a floorplan may get. On
+Nangate45 all designs that were tried still route without violations at 80%. SKY130HD has only five layers for
+routing: `uart` and `cordic` route at 85%, `riscv32i` at 70% but not at 75%, `picorv32` at 65%, the densest that was
+tried, and `aes` at 50% but not at 60%.
+
 ## How far to trust it
 
 Other tools checked the final files of all 15 runs in the table above:

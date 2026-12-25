@@ -251,6 +251,8 @@ của foundry và công cụ sign-off.
 4. Chạy `build/huepnr -exit flow/flow.tcl sky130hd đường/dẫn/thư/mục`.
 
 Lần đầu nên để utilization thấp (40 tới 50) và chu kỳ clock rộng. Chạy trơn tru rồi mới siết dần từng thứ.
+Mức cao nhất đã thử mà route vẫn sạch: Nangate45 từ 80% trở lên; SKY130HD thì tùy mạch, `cordic` 85%,
+`riscv32i` 70%, `aes` 50%.
 
 ## 10. Khi gặp lỗi
 
