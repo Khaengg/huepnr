@@ -49,7 +49,36 @@ static void useGlobalParasitics() {
   sta().invalidate();
 }
 
+static void useExtracted() {
+  Parasitics& P = sta().par;
+  P.setDefaultWireRc();
+  P.builder = [](int net, RcTree& t) { return app().rcx.tree(net, t); };
+  P.mode = Parasitics::EXTRACTED;
+  P.invalidateAll();
+  sta().invalidate();
+}
+
+static void registerExtraction() {
+  const char* G = "extraction";
+  addCmd("extract_parasitics", G, "extract resistance and capacitance of the detailed routes and use them for timing", {"-ext_model_file", "-corner", "-corner_cnt", "-max_res", "-coupling_threshold", "-context_depth", "-cc_model"}, {"-lef_res"}, 0, 0, [](Args& a) {
+    if (a.has("-ext_model_file")) app().rcx.rules.load(a.str("-ext_model_file"));
+    else if (!app().rcx.rules.loaded()) info("RCX", 1, "no rule file: wires get the flat capacitance of their layer");
+    if (app().rcx.run(true) == 0) throw Error("there are no detailed routes to extract");
+    useExtracted();
+  });
+  addCmd("write_spef", G, "write extracted parasitics", {}, {}, 1, 1, [](Args& a) { writeSpef(db(), app().rcx, a.pos[0]); });
+  addCmd("read_spef", G, "read parasitics and use them for timing", {"-corner", "-path", "-coupling_reduction_factor"}, {"-keep_capacitive_coupling", "-reduce", "-increment", "-min", "-max"}, 1, 1, [](Args& a) {
+    std::vector<std::pair<int, RcTree>> t;
+    readSpef(db(), a.pos[0], t);
+    if (t.empty()) throw Error("no net of this design is in the file");
+    app().rcx.clear();
+    for (auto& x : t) app().rcx.setTree(x.first, std::move(x.second));
+    useExtracted();
+  });
+}
+
 void registerRoute() {
+  registerExtraction();
   const char* G = "routing";
   addCmd("set_routing_layers", G, "layers for signal and clock nets", {"-signal", "-clock"}, {}, 0, 0, [](Args& a) {
     GrtOptions& o = grtOptions();

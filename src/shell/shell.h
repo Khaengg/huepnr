@@ -7,6 +7,7 @@
 #include "db/db.h"
 #include "grt/grt.h"
 #include "cts/cts.h"
+#include "rcx/rcx.h"
 #include "rsz/rsz.h"
 #include "sta/sta.h"
 
@@ -21,9 +22,10 @@ struct App {
   GlobalRouter grt;
   Resizer rsz;
   ClockTree cts;
+  Extractor rcx;
   Tcl_Interp* tcl = nullptr;
   std::string scriptDir;
-  App() : sta(db), grt(db), rsz(db, sta), cts(db, sta) {}
+  App() : sta(db), grt(db), rsz(db, sta), cts(db, sta), rcx(db) {}
 };
 App& app();
 
