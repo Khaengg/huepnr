@@ -83,6 +83,7 @@ class DefReader {
       db_.core = c;
     } else db_.core = db_.die;
     if (create_) db_.linked = true;
+    for (size_t n = 0; n < db_.nets.size(); n++) if (db_.nets[n].routed) db_.nets[n].routeKey = db_.placeKey((int)n);
     db_.placeRev++; db_.routeRev++; db_.netlistRev++;
   }
   int nComp = 0, nNet = 0, nPin = 0;

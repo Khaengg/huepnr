@@ -300,7 +300,7 @@ int Resizer::repairSetup(const RszOptions& o) {
   startPrices();
   const int rounds = o.maxPasses > 0 ? o.maxPasses : 6;
   double last = objective(o);
-  for (int r = 0; r < rounds; r++) {
+  for (int r = 0; r < rounds && !o.postRoute; r++) {
     if (o.sizing) st_.resized += sizeLagrange(o, r == 0 ? 20 : 12);
     else computeShare(0);
     if (o.pinSwap) pinBatch(o);
@@ -310,8 +310,7 @@ int Resizer::repairSetup(const RszOptions& o) {
     if (j > last - 2e-3 * last) break;
     last = j;
   }
-  if (o.sizing) st_.resized += sizeLagrange(o, 20);
-  line("size");
+  if (o.sizing && !o.postRoute) { st_.resized += sizeLagrange(o, 20); line("size"); }
   // The worst paths one by one, with exact timing for every change.
   std::set<int> stuck;
   Timer t1;

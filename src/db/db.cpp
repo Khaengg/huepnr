@@ -301,6 +301,31 @@ Use Db::pinUse(int pin) const {
   if (p.inst < 0) return ports[p.term].use;
   return macOf(p.inst).terms[p.term].use;
 }
+static uint64_t mix(uint64_t h, uint64_t x) {
+  h = (h ^ x) * 0x9e3779b97f4a7c15ull;
+  return h ^ (h >> 29);
+}
+uint64_t Db::pinKey(int net) const {
+  uint64_t h = 1;  // the order of the pins does not matter
+  for (int p : nets[net].pins) h += mix(0x51ull, (uint64_t)p + 1);
+  return h;
+}
+uint64_t Db::placeKey(int net) const {
+  uint64_t h = 1;
+  for (int p : nets[net].pins) {
+    const Pin& P = pins[p];
+    uint64_t k = mix(0x51ull, (uint64_t)p + 1);
+    if (P.inst >= 0) {
+      const Inst& I = insts[P.inst];
+      k = mix(mix(mix(k, (uint64_t)I.macro + 1), ((uint64_t)(uint32_t)I.x << 32) | (uint32_t)I.y), (uint64_t)I.o + 1);
+    } else if (pinPlaced(p)) {
+      Point q = pinLoc(p);
+      k = mix(k, ((uint64_t)(uint32_t)q.x << 32) | (uint32_t)q.y);
+    }
+    h += k;
+  }
+  return h;
+}
 int Db::netDriver(int net) const {
   int io = -1;
   for (int p : nets[net].pins) {

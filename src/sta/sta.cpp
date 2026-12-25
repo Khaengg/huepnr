@@ -1465,6 +1465,15 @@ double Sta::clockArrival(int pin, int mm, int c) {
 
 // ---------------------------------------------------------------- design rule limits
 
+const LibCell* Sta::drivingCell(int pin, int& outPort, double& inSlew) const {
+  auto it = sdc.portDrive.find(pin);
+  const LibCell* lc = it == sdc.portDrive.end() ? nullptr : findLibCell(it->second.cell);
+  if (!lc) return nullptr;
+  outPort = it->second.toPort.empty() ? -1 : lc->findPort(it->second.toPort);
+  for (size_t j = 0; j < lc->ports.size() && outPort < 0; j++) if (lc->ports[j].dir == PinDir::OUTPUT) outPort = (int)j;
+  inSlew = std::max(it->second.inSlew[RISE], it->second.inSlew[FALL]);
+  return outPort < 0 ? nullptr : lc;
+}
 double Sta::slewLimit(int pin, int c) const {
   double l = kUnset;
   if (const LibPort* p = port(pin, c)) if (p->maxTran > 0) l = p->maxTran;

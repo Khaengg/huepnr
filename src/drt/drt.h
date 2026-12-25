@@ -22,6 +22,9 @@ struct DrtOptions {
   std::vector<int> nets;                 // route only these nets and keep the other routes
 };
 
+// Nets without routes, or whose pins changed since they were routed.
+std::vector<int> changedNets(const Db& db);
+
 struct DrtResult {
   int violations = 0, open = 0, iterations = 0;
   double wireUm = 0;

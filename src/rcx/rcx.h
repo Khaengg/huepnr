@@ -36,7 +36,7 @@ class Extractor {
   int run(bool verbose);
   bool tree(int net, RcTree& t) const;  // copy of the extracted tree
   bool valid(int net) const { return net < (int)trees_.size() && !trees_[net].empty(); }
-  void clear() { trees_.clear(); couple_.clear(); }
+  void clear() { trees_.clear(); couple_.clear(); pins_.clear(); }
   void setTree(int net, RcTree t);
   double coupling(int net) const { return net < (int)couple_.size() ? couple_[net] : 0; }
 
@@ -48,6 +48,7 @@ class Extractor {
   LayerShapes shapes_;
   std::vector<RcTree> trees_;
   std::vector<double> couple_;
+  std::vector<std::vector<int>> pins_;  // the pins of the net behind the pin nodes of its tree
 };
 
 void writeSpef(const Db& db, const Extractor& x, const std::string& file);

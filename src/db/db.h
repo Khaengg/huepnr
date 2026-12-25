@@ -213,6 +213,7 @@ struct Net {
   std::vector<WVia> vias;
   std::vector<Patch> patches;
   bool routed = false;
+  uint64_t routeKey = 0;       // Db::placeKey when the routes were made
   // Global routing.
   std::vector<Guide> guides;
   bool guidesPartial = false;  // the guides cover new pins only, the rest follows the old routes
@@ -305,6 +306,8 @@ class Db {
   bool isDriver(int pin) const;
   Use pinUse(int pin) const;
   int netDriver(int net) const;       // first driving pin or -1
+  uint64_t pinKey(int net) const;     // changes with the pins of a net
+  uint64_t placeKey(int net) const;   // changes with the pins of a net, their cells or locations
   bool isPGNet(int net) const { return isPG(nets[net].use); }
   int64_t hpwl(int net) const;
   int64_t totalHpwl() const;

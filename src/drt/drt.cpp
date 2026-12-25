@@ -9,6 +9,7 @@
 #include <numeric>
 #include <set>
 
+#include "grt/steiner.h"
 #include "util/log.h"
 #include "util/parallel.h"
 
@@ -213,14 +214,22 @@ class DRouter {
   void reserve(int net, int sign);  // keeps other nets away from the few places where a pin can be entered
   void stampCut(int level, const Rect& r, bool hard, int d);  // cuts between level and level + 1
   template <class F> void viasNear(int level, const Rect& r, F&& f) const;
-  void stampNet(int net, int d);
+  void stampNet(int net, int d) { stampMetal(net, d); listNet(net, d); }
+  void stampMetal(int net, int d);
+  void listNet(int net, int d);         // keeps at_ up to date
   void stampPins(int net, int d);
+  void stampAll(const std::vector<int>& nets);  // routes of many nets at once
   // 255 is sticky, so a saturated counter never goes back to a wrong value.
-  static void add(uint8_t& v, int d) {
-    if (v == 255) return;
+  static uint8_t sum(uint8_t v, int d) {
     int x = v + d;
-    v = (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x);
+    return (uint8_t)(v == 255 || x > 255 ? 255 : x < 0 ? 0 : x);
   }
+  void add(uint8_t& v, int d) {
+    if (!shared_) { v = sum(v, d); return; }
+    uint8_t o = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&v, &o, sum(o, d), true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+  }
+  bool shared_ = false;                 // several threads add at the moment
   bool viaClash(const Rect& pad, const Rect& r, const Layer& L, int rw) const;
   void makeAccess();
   void accessFor(int pin, std::vector<Ap>& out);
@@ -453,7 +462,7 @@ void DRouter::viasNear(int l, const Rect& r, F&& f) const {
     }
 }
 
-void DRouter::stampNet(int n, int d) {
+void DRouter::stampMetal(int n, int d) {
   const Net& N = db_.nets[n];
   for (auto& w : N.wires) stamp(T_.layers[w.layer].level, w.rect(), false, d);
   for (auto& p : N.patches) stamp(T_.layers[p.layer].level, p.r, false, d);
@@ -464,6 +473,16 @@ void DRouter::stampNet(int n, int d) {
     stamp(l + 1, D.topBox.shift(v.p.x, v.p.y), false, d);
     for (auto& c : D.cutR) stampCut(l, c.shift(v.p.x, v.p.y), false, d);
   }
+}
+
+void DRouter::stampAll(const std::vector<int>& nets) {
+  shared_ = true;
+  parallelDynamic((int)nets.size(), [&](int i, int) { stampMetal(nets[i], 1); }, 16);
+  shared_ = false;
+  for (int n : nets) listNet(n, 1);
+}
+
+void DRouter::listNet(int n, int d) {
   std::vector<std::pair<int, Rect>> s;
   std::vector<int> cells;
   Rect box;
@@ -1412,6 +1431,27 @@ void guidesFromRoutes(Db& db, int net) {
   N.guidesPartial = false;
 }
 
+// Pins that came or moved after global routing get room along a Steiner tree.
+void guidesForPins(Db& db, int net, int lo, int hi) {
+  Net& N = db.nets[net];
+  std::vector<Point> at;
+  bool inside = true;
+  for (int p : N.pins) {
+    at.push_back(db.pinLoc(p));
+    inside &= std::any_of(N.guides.begin(), N.guides.end(), [&](const Guide& g) { return g.r.contains(at.back()); });
+  }
+  if (inside) return;
+  SteinerTree s = steinerTree(at);
+  for (size_t v = 0; v < s.pts.size(); v++) {
+    if (s.parent[v] < 0) continue;
+    Rect r = Rect::empty();
+    r.merge(s.pts[v]);
+    r.merge(s.pts[s.parent[v]]);
+    r = r.bloat(db.rowHeight());
+    for (int l = lo; l <= hi; l++) N.guides.push_back({db.tech.routing[l], r});
+  }
+}
+
 DrtResult DRouter::run() {
   Timer tm;
   DrtResult res;
@@ -1430,6 +1470,10 @@ DrtResult DRouter::run() {
     for (int n : opt_.nets) if (routable(n) && !want_[n]) { want_[n] = 1; list.push_back(n); }
     for (size_t n = 0; n < nn; n++) if (!want_[n] && routable((int)n) && !db_.nets[n].wires.empty()) { want_[n] = 1; list.push_back((int)n); }
     for (int n : list) guidesFromRoutes(db_, n);
+    for (int n : opt_.nets) if (want_[n]) {
+      const bool clk = db_.nets[n].use == Use::CLOCK && opt_.clkMinLevel > 0;
+      guidesForPins(db_, n, clk ? opt_.clkMinLevel : lo_, clk ? hi_ : std::max(lo_ + 1, opt_.maxLevel > 0 ? std::min(hi_, opt_.maxLevel) : hi_));
+    }
   }
   int noGuide = 0;
   for (int n : list) if (db_.nets[n].guides.empty()) noGuide++;
@@ -1441,9 +1485,15 @@ DrtResult DRouter::run() {
     if (L.isCut()) for (auto& q : fixed_.s[li]) stampCut(L.level, q.r, true, 1);
   }
   makeAccess();
-  if (eco) for (size_t n = 0; n < nn; n++) if (!db_.nets[n].dead) stampNet((int)n, 1);
+  if (eco) {
+    std::vector<int> all;
+    for (size_t n = 0; n < nn; n++) if (!db_.nets[n].dead) all.push_back((int)n);
+    stampAll(all);
+  }
   resv_ = kReserve * viaCost_;
-  for (int n : list) reserve(n, 1);
+  shared_ = true;
+  parallelDynamic((int)list.size(), [&](int i, int) { reserve(list[i], 1); }, 16);
+  shared_ = false;
   if (opt_.verbose) info("DRT", 7, "routing %d nets with %d threads", (int)(eco ? opt_.nets.size() : list.size()), threadCount());
   std::vector<Scratch> scr(threadCount() + 1);
   std::sort(list.begin(), list.end(), [&](int a, int b) { int64_t x = db_.hpwl(a), y = db_.hpwl(b); return x != y ? x < y : a < b; });
@@ -1513,6 +1563,7 @@ DrtResult DRouter::run() {
   res.violations = (int)vio.size();
   std::vector<int> open;
   res.open = checkConnectivity(db_, &open, opt_.verbose);
+  for (int n : list) db_.nets[n].routeKey = db_.placeKey(n);
   for (auto& N : db_.nets) if (!N.dead) { for (auto& w : N.wires) res.wireUm += db_.toUm(manhattan(w.a, w.b)); res.vias += (int64_t)N.vias.size(); }
   res.seconds = tm.sec();
   db_.routeRev++;
@@ -1520,6 +1571,16 @@ DrtResult DRouter::run() {
 }
 
 }  // namespace
+
+std::vector<int> changedNets(const Db& db) {
+  std::vector<int> r;
+  for (size_t n = 0; n < db.nets.size(); n++) {
+    const Net& N = db.nets[n];
+    if (N.dead || isPG(N.use) || N.special || N.pins.size() < 2) continue;
+    if (!N.routed || (N.wires.empty() && N.vias.empty()) || N.routeKey != db.placeKey((int)n)) r.push_back((int)n);
+  }
+  return r;
+}
 
 DrtResult detailedRoute(Db& db, const DrtOptions& o) {
   DrtResult res;

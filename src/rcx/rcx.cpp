@@ -6,6 +6,7 @@
 #include <mutex>
 #include <queue>
 #include <sstream>
+#include <unordered_map>
 
 #include "util/log.h"
 #include "util/parallel.h"
@@ -334,11 +335,13 @@ int Extractor::run(bool verbose) {
   shapes_.index(db_);
   trees_.assign(db_.nets.size(), RcTree());
   couple_.assign(db_.nets.size(), 0);
+  pins_.assign(db_.nets.size(), {});
   std::vector<int> todo;
   for (size_t n = 0; n < db_.nets.size(); n++) {
     const Net& N = db_.nets[n];
     if (!N.dead && !isPG(N.use) && N.pins.size() > 1 && (!N.wires.empty() || !N.vias.empty())) todo.push_back((int)n);
   }
+  for (int n : todo) pins_[n] = db_.nets[n].pins;
   std::vector<Stats> st(threadCount() + 1);
   parallelDynamic((int)todo.size(), [&](int i, int th) { extractNet(todo[i], trees_[todo[i]], couple_[todo[i]], st[th]); }, 16);
   int stray = 0, open = 0;
@@ -355,15 +358,25 @@ int Extractor::run(bool verbose) {
 
 bool Extractor::tree(int net, RcTree& t) const {
   if (!valid(net)) return false;
-  // The netlist may have changed since.
-  if (trees_[net].pinNode.size() != db_.nets[net].pins.size()) return false;
+  // The netlist may have changed since: new pins need a new tree, another order does not.
+  const std::vector<int>&now = db_.nets[net].pins, &was = pins_[net];
   t = trees_[net];
+  if (now == was) return true;
+  if (now.size() != was.size()) return false;
+  std::unordered_map<int, int> at;
+  for (size_t i = 0; i < was.size(); i++) at[was[i]] = trees_[net].pinNode[i];
+  for (size_t i = 0; i < now.size(); i++) {
+    auto k = at.find(now[i]);
+    if (k == at.end()) return false;
+    t.pinNode[i] = k->second;
+  }
   return true;
 }
 
 void Extractor::setTree(int net, RcTree t) {
-  if ((int)trees_.size() <= net) { trees_.resize(db_.nets.size()); couple_.resize(db_.nets.size(), 0); }
+  if ((int)trees_.size() <= net) { trees_.resize(db_.nets.size()); couple_.resize(db_.nets.size(), 0); pins_.resize(db_.nets.size()); }
   trees_[net] = std::move(t);
+  pins_[net] = db_.nets[net].pins;
 }
 
 }  // namespace hue

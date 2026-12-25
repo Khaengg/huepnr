@@ -103,6 +103,12 @@ void registerSta() {
     if (!s && !c && !f) s = c = f = true;
     reportCheckTypes(sta(), s, c, f, a.integer("-max_lines", 10));
   });
+  addCmd("drv_violations", G, "number of transition, capacitance and fanout violations as a value", {}, {"-max_slew", "-max_capacitance", "-max_fanout"}, 0, 0, [](Args& a) {
+    const bool want[3] = {a.flag("-max_slew"), a.flag("-max_capacitance"), a.flag("-max_fanout")}, all = !want[0] && !want[1] && !want[2];
+    std::vector<DrvItem> v;
+    sta().drvViolations(v);
+    a.ret(strf("%d", (int)std::count_if(v.begin(), v.end(), [&](const DrvItem& x) { return all || want[x.kind]; })));
+  });
   addCmd("report_clock_skew", G, "latency and skew of every clock", {}, {}, 0, 0, [](Args&) { reportClockSkew(sta()); });
   addCmd("report_clocks", G, "list the clocks", {}, {}, 0, 0, [](Args&) {
     out("%-20s %10s %20s %-6s %s", "Clock", "Period", "Waveform", "Type", "Sources");

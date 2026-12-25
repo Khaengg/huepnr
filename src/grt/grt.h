@@ -60,7 +60,6 @@ class GlobalRouter {
   int64_t wireLength(int net) const;     // dbu, from tile centres
 
  private:
-  uint64_t pinKey(int net) const;
   struct Pt { int x, y, lo, hi; };       // tile with the pin levels that have to be reached
   Db& db_;
   GrtOptions opt_;

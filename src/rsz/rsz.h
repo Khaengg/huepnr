@@ -21,6 +21,7 @@ struct RszOptions {
   bool allowSetupViolations = false;     // during hold repair
   double maxBufferPercent = 20;          // hold buffers, relative to the number of cells
   bool sizing = true, buffering = true, pinSwap = true;
+  bool postRoute = false;                // few changes only, every one with exact timing
   bool verbose = true;
 };
 

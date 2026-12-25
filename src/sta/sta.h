@@ -174,6 +174,8 @@ class Sta {
   // --- delay calculation helpers for the optimizer (corner 0 unless stated)
   // Delay and output slew of one arc type through a cell for a given load.
   void gateDelay(const LibCell& c, const LibArc& a, int rfOut, double inSlew, double load, double& delay, double& slew) const;
+  // The cell given for an input port with set_driving_cell, or nullptr.
+  const LibCell* drivingCell(int pin, int& outPort, double& inSlew) const;
   // Worst delay over the arcs into the output port.
   double cellDelay(const LibCell& c, int outPort, double inSlew, double load, double* outSlew = nullptr, int fromPort = -1) const;
   bool arcEnabled(int inst, const LibCell& lc, const LibArc& a) const;  // not blocked by constants

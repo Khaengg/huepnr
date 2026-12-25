@@ -30,8 +30,10 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   int d = db_.netDriver(net);
   if (d < 0 || N.pins.size() < 2 || !db_.pinPlaced(d) || bufs_.empty()) return P;
   const int di = db_.pins[d].inst;
-  const LibCell* dc = di >= 0 ? sta_.cell(di) : nullptr;
-  const int dp = di >= 0 ? sta_.portOfPin(d) : -1;
+  int dp = -1;
+  double portSlew = 0;
+  const LibCell* dc = di >= 0 ? sta_.cell(di) : sta_.drivingCell(d, dp, portSlew);
+  if (di >= 0) dp = sta_.portOfPin(d);
   if (di >= 0 && (!dc || dp < 0)) return P;
 
   // Tree over the pins with extra places on long pieces.
@@ -82,8 +84,8 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   double inSlew = slewTyp_, now = 0;
   double load0 = sta_.netCap(net);
   if (dc) {
-    double s = 0;
-    for (int ai : dc->arcsTo[dp]) { int f = sta_.pinOfPort(di, dc->arcs[ai].from); if (f >= 0 && !isCheckArc(dc->arcs[ai].type)) s = std::max(s, (double)sta_.pinSlew(f)); }
+    double s = portSlew;
+    if (di >= 0) for (int ai : dc->arcsTo[dp]) { int f = sta_.pinOfPort(di, dc->arcs[ai].from); if (f >= 0 && !isCheckArc(dc->arcs[ai].type)) s = std::max(s, (double)sta_.pinSlew(f)); }
     inSlew = std::min(s, slewMax < kUnset / 2 ? slewMax : 10 * slewTyp_);
     now = sta_.cellDelay(*dc, dp, inSlew, load0);
   }
@@ -212,8 +214,8 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   } else macros.push_back(-1);
   double be = -1e30, bestViol = 1e30;
   for (int m : macros) {
-    const LibCell* lc = m >= 0 ? sta_.cellOfMacro(m) : nullptr;
-    int op = lc ? lc->findPort(dc->ports[dp].name) : -1;
+    const LibCell* lc = m >= 0 ? sta_.cellOfMacro(m) : dc;
+    int op = m >= 0 ? lc->findPort(dc->ports[dp].name) : dp;
     double lim = lc ? (lc->ports[op].maxCap > 0 ? lc->ports[op].maxCap * cm : kUnset) : kUnset;
     double extra = m >= 0 && m != macros[0] ? area(m) - area(macros[0]) : 0;
     for (int i : L[0]) {

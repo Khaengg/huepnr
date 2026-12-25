@@ -115,9 +115,10 @@ void registerOpt() {
          });
   addCmd("repair_timing", G, "repair setup (default) and hold violations by sizing, buffering and pin swapping",
          {"-setup_margin", "-hold_margin", "-max_utilization", "-repair_tns", "-max_passes", "-max_buffer_percent", "-slew_margin", "-cap_margin", "-recover_power", "-sequence"},
-         {"-setup", "-hold", "-allow_setup_violations", "-skip_pin_swap", "-skip_buffering", "-skip_sizing", "-skip_gate_cloning", "-skip_buffer_removal", "-verbose"}, 0, 0, [](Args& a) {
+         {"-setup", "-hold", "-allow_setup_violations", "-skip_pin_swap", "-skip_buffering", "-skip_sizing", "-post_route", "-skip_gate_cloning", "-skip_buffer_removal", "-verbose"}, 0, 0, [](Args& a) {
            needPlacement();
            RszOptions o = options(a);
+           o.postRoute = a.flag("-post_route");
            if (a.has("-recover_power")) app().rsz.recoverArea(o);
            else {
              bool s = a.flag("-setup"), h = a.flag("-hold");

@@ -153,8 +153,12 @@ void registerRoute() {
   });
   addCmd("detailed_route", G, "route the nets on tracks without rule violations",
          {"-output_drc", "-output_maze", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step", "-or_seed", "-or_k", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer", "-via_in_pin_top_layer", "-repair_pdn_vias", "-min_access_points", "-nets"},
-         {"-quiet", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
+         {"-quiet", "-changed", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
     DrtOptions o = drtOptions();
+    if (a.flag("-changed")) {
+      o.nets = changedNets(db());
+      if (o.nets.empty()) { info("DRT", 14, "all routes fit the placement"); a.ret("0"); return; }
+    }
     if (a.has("-nets")) { o.nets = resolveNets(a.str("-nets")); if (o.nets.empty()) throw Error("-nets matches no net"); }
     o.iterations = std::max(1, std::min(100, a.integer("-iterations", a.integer("-droute_end_iter", 64))));
     o.verbose = !a.flag("-quiet");

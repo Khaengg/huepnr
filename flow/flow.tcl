@@ -48,6 +48,38 @@ proc fix_hold {} {
   repair_timing -hold -hold_margin $cfg(hold_margin) -slew_margin $cfg(slew_margin) -cap_margin $cfg(cap_margin)
 }
 
+# Repairs what extraction brings to light on the routed design. Few cells change, and only their nets
+# are routed again.
+proc fix_routed {} {
+  global cfg pdk
+  # New routes differ a little from the estimate, so aim for 0.5% of the period more than needed.
+  set margin 0
+  foreach c [all_clocks] {
+    set m [expr {0.005 * [get_property $c period]}]
+    if {$margin == 0 || $m < $margin} { set margin $m }
+  }
+  set last {}
+  for {set k 1} {$k <= $cfg(post_route_passes)} {incr k} {
+    set setup [worst_slack -max]
+    set hold [worst_slack -min]
+    set drv [drv_violations]
+    if {$setup >= 0 && $hold >= 0 && !$drv} break
+    set now [list [expr {min($setup, 0)}] [expr {min($hold, 0)}] $drv]
+    if {$now eq $last} break
+    set last $now
+    remove_fillers
+    if {$drv} { repair_design }
+    if {$setup < 0} { repair_timing -setup -post_route -setup_margin $margin }
+    if {$hold < 0} { repair_timing -hold -post_route -hold_margin $margin }
+    detailed_placement
+    filler_placement $pdk(fillers)
+    detailed_route -changed -droute_end_iter $cfg(route_iterations)
+    if {[check_antennas]} { repair_antennas $pdk(diode) }
+    extract_parasitics
+    timing_note "after post-route fix $k"
+  }
+}
+
 proc timing_note {when} {
   puts [format "%-24s setup WNS %8.3f TNS %10.3f   hold WNS %8.3f TNS %8.3f   area %.0f um2" $when \
     [worst_slack -max] [total_negative_slack -max] [worst_slack -min] [total_negative_slack -min] [design_area]]
@@ -73,8 +105,8 @@ array set cfg {
   timing_driven 1 routability_driven 1
   setup_margin 0.0 hold_margin 0.0
   slew_margin 10 cap_margin 10
-  route_iterations 64
-  gds 1
+  route_iterations 64 post_route_passes 3
+  gds 1 pictures 1
 }
 set cfg(dir) [expr {[file isdirectory $design] ? [file normalize $design] : "$root/examples/$design"}]
 source $cfg(dir)/$pdk(name).tcl
@@ -161,14 +193,17 @@ stage route {
   timing_note "global route"
   detailed_route -droute_end_iter $cfg(route_iterations) -output_drc $cfg(out)/route_drc.rpt
   if {[check_antennas]} { repair_antennas $pdk(diode) }
-  check_routes
-  puts "routing violations: [check_drc -output_file $cfg(out)/drc.rpt]"
   save route
 }
 
 stage finish {
   extract_parasitics -ext_model_file $pdk(rcx_rules)
   timing_note "extracted"
+  fix_routed
+  check_placement
+  check_routes
+  puts "routing violations: [check_drc -output_file $cfg(out)/drc.rpt]"
+  timing_note "final"
   write_spef    $cfg(out)/final.spef
   write_def     $cfg(out)/final.def
   write_verilog $cfg(out)/final.v
@@ -184,7 +219,11 @@ stage finish {
   redirect -file $cfg(out)/design.rpt { report_design_area; report_cell_usage; report_power; report_wire_length }
   report_check_types -max_slew -max_capacitance -max_fanout
   report_power
-  check_power_grid -net VDD
-  check_power_grid -net VSS
+  foreach net {VDD VSS} { check_power_grid -net $net }
+  redirect -file $cfg(out)/ir_drop.rpt { foreach net {VDD VSS} { analyze_power_grid -net $net } }
+  if {$cfg(pictures)} {
+    write_html $cfg(out)/layout.html
+    save_image $cfg(out)/layout.png
+  }
   write_metrics $cfg(out)/metrics.json
 }

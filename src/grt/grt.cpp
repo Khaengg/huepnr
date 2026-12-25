@@ -248,7 +248,7 @@ void GlobalRouter::patternRoute(int net) {
   R.ok = false;
   if (!collect(net, p, lo, hi)) return;
   R.ok = true;
-  R.key = pinKey(net);
+  R.key = db_.pinKey(net);
   if (p.size() == 1) {
     int a = std::min(p[0].lo, lo), b = std::max(p[0].hi, std::min(hi, lo + 1));
     R.segs.push_back({(int16_t)p[0].x, (int16_t)p[0].y, (int16_t)p[0].x, (int16_t)p[0].y, (int8_t)a, (int8_t)b});
@@ -439,7 +439,7 @@ bool GlobalRouter::mazeRoute(int net, int margin) {
   if (p.size() == 1) R.segs.push_back({(int16_t)p[0].x, (int16_t)p[0].y, (int16_t)p[0].x, (int16_t)p[0].y, (int8_t)std::min(p[0].lo, lo), (int8_t)std::max(p[0].hi, std::min(hi, lo + 1))});
   normalize(R, horiz_);
   R.ok = true;
-  R.key = pinKey(net);
+  R.key = db_.pinKey(net);
   addRoute(R, 1);
   return true;
 }
@@ -590,12 +590,6 @@ int64_t GlobalRouter::wireLength(int net) const {
   return s;
 }
 
-uint64_t GlobalRouter::pinKey(int net) const {
-  uint64_t h = 0;
-  for (int p : db_.nets[net].pins) { uint64_t x = (uint64_t)p + 1; x *= 0x9e3779b97f4a7c15ull; h += x ^ (x >> 31); }
-  return h;
-}
-
 void GlobalRouter::usage(Crowding& c) const {
   c.nx = nx_;
   c.ny = ny_;
@@ -611,7 +605,7 @@ void GlobalRouter::usage(Crowding& c) const {
 
 bool GlobalRouter::buildRc(int net, RcTree& t, const Parasitics& par) const {
   // A net that changed its pins since it was routed falls back to the estimate from the placement.
-  if (net >= (int)routes_.size() || !routes_[net].ok || routes_[net].key != pinKey(net)) return false;
+  if (net >= (int)routes_.size() || !routes_[net].ok || routes_[net].key != db_.pinKey(net)) return false;
   const Tech& T = db_.tech;
   std::vector<double> len(L_ + 1, 0);
   double tot = 0, r = 0, rv = 0;
