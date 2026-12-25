@@ -217,33 +217,39 @@ void reportCheckTypes(Sta& sta, bool slew, bool cap, bool fanout, int maxLines) 
   }
 }
 
-void reportClockSkew(Sta& sta) {
+ClockLatency clockLatency(Sta& sta, int clock) {
   sta.update();
   Db& db = sta.db;
+  ClockLatency r;
+  for (size_t i = 0; i < db.insts.size(); i++) {
+    if (db.insts[i].dead) continue;
+    const LibCell* lc = sta.cell((int)i);
+    if (!lc || lc->isICG || (!lc->isSeq() && !lc->isMacro)) continue;
+    for (int p : db.insts[i].pins) {
+      if (!sta.isRegClk(p) || sta.clockOfPin(p) != clock) continue;
+      double a = sta.clockArrival(p, MAX);
+      if (r.sinks == 0 || a < r.min) { r.min = a; r.first = p; }
+      if (r.sinks == 0 || a > r.max) { r.max = a; r.last = p; }
+      r.avg += a;
+      r.sinks++;
+    }
+  }
+  if (r.sinks) r.avg /= r.sinks;
+  return r;
+}
+
+void reportClockSkew(Sta& sta) {
   double tu = sta.timeUnit;
   for (size_t c = 0; c < sta.sdc.clocks.size(); c++) {
     const Clock& k = sta.sdc.clocks[c];
     if (k.dead || k.pins.empty()) continue;
-    double lo = 1e30, hi = -1e30, sum = 0;
-    int n = 0, pl = -1, ph = -1;
-    for (size_t i = 0; i < db.insts.size(); i++) {
-      if (db.insts[i].dead) continue;
-      const LibCell* lc = sta.cell((int)i);
-      if (!lc || lc->isICG || (!lc->isSeq() && !lc->isMacro)) continue;
-      for (int p : db.insts[i].pins) {
-        if (!sta.isRegClk(p) || sta.clockOfPin(p) != (int)c) continue;
-        double a = sta.clockArrival(p, MAX);
-        sum += a; n++;
-        if (a < lo) { lo = a; pl = p; }
-        if (a > hi) { hi = a; ph = p; }
-      }
-    }
-    if (!n) continue;
-    out("Clock %s: %d sinks", k.name.c_str(), n);
-    out("  latency  min %.4f (%s)", lo / tu, db.pinName(pl).c_str());
-    out("           max %.4f (%s)", hi / tu, db.pinName(ph).c_str());
-    out("           avg %.4f", sum / n / tu);
-    out("  skew     %.4f", (hi - lo) / tu);
+    ClockLatency r = clockLatency(sta, (int)c);
+    if (!r.sinks) continue;
+    out("Clock %s: %d sinks", k.name.c_str(), r.sinks);
+    out("  latency  min %.4f (%s)", r.min / tu, sta.db.pinName(r.first).c_str());
+    out("           max %.4f (%s)", r.max / tu, sta.db.pinName(r.last).c_str());
+    out("           avg %.4f", r.avg / tu);
+    out("  skew     %.4f", (r.max - r.min) / tu);
   }
 }
 

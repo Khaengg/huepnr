@@ -36,6 +36,12 @@ proc pdk_floorplan {} {
 
 # Rails on metal1, vertical straps on metal4, horizontal straps on metal7.
 # The strap pitch shrinks on small cores so that every rail still meets both nets.
+# Two straps of each net at least, on a grid of 0.02 um.
+proc pitch_for {core pitch} {
+  if {$pitch > $core / 2.0} { return [expr {floor($core / 2.0 / 0.02) * 0.02}] }
+  return $pitch
+}
+
 proc pdk_power_grid {core_w core_h} {
   add_global_connection -net VDD -pin_pattern {^VDD$} -power
   add_global_connection -net VSS -pin_pattern {^VSS$} -ground

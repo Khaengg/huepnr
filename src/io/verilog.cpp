@@ -607,12 +607,15 @@ void writeVerilog(const Db& db, const std::string& file, bool powerPins, const s
     if (b.bus) fprintf(f, "  %s [%d:%d] %s;\n", d, b.hi, b.lo, vname(b.name).c_str());
     else fprintf(f, "  %s %s;\n", d, vname(b.name).c_str());
   }
+  std::vector<std::string> wires;
   for (auto& n : db.nets) {
     if (n.dead || portBits.count(n.name)) continue;
     if (isPG(n.use) && !powerPins) continue;
     if (n.pins.empty() && !isPG(n.use)) continue;
-    fprintf(f, "  wire %s;\n", vname(n.name).c_str());
+    wires.push_back(vname(n.name));
   }
+  std::sort(wires.begin(), wires.end());  // the same text for the same netlist
+  for (auto& w : wires) fprintf(f, "  wire %s;\n", w.c_str());
   // Ports whose net has another name.
   for (auto& p : db.ports) {
     if (p.dead || (isPG(p.use) && !powerPins)) continue;

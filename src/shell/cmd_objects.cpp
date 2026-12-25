@@ -105,6 +105,10 @@ static bool property(const Obj& o, const std::string& p, std::string& v) {
       else if (p == "is_propagated") v = c.propagated ? "1" : "0";
       else if (p == "is_virtual") v = c.pins.empty() ? "1" : "0";
       else if (p == "sources") { std::vector<std::string> s; for (int x : c.pins) s.push_back(db().pinName(x)); v = tclMerge(s); }
+      else if (p == "latency_min" || p == "latency_max" || p == "skew" || p == "num_sinks") {
+        ClockLatency l = clockLatency(sta(), o.id);
+        v = p == "num_sinks" ? strf("%d", l.sinks) : strf("%.6g", (p == "skew" ? l.max - l.min : p == "latency_min" ? l.min : l.max) / sta().timeUnit);
+      }
       else return false;
       return true;
     }
@@ -346,6 +350,7 @@ void registerObjects() {
   addCmd("get_property", "objects", "value of an object property", {}, {"-quiet"}, 2, 2, [](Args& a) {
     std::vector<std::string> r;
     auto objs = resolve(a.pos[0], "cinpk");
+    if (objs.empty() && !a.flag("-quiet")) throw Error("no object to take \"" + a.pos[1] + "\" from");
     for (auto& o : objs) {
       std::string v;
       if (!property(o, a.pos[1], v)) { if (a.flag("-quiet")) continue; throw Error("object " + objToken(o) + " has no property \"" + a.pos[1] + "\""); }

@@ -43,8 +43,9 @@ void registerIo() {
   });
   addCmd("read_def", G, "read a DEF file", {}, {"-floorplan_initialize", "-incremental"}, 1, 1, [](Args& a) {
     bool fp = a.flag("-floorplan_initialize") || a.flag("-incremental");
+    const bool fresh = !db().linked;  // the DEF brings the netlist
     readDef(db(), a.pos[0], fp);
-    if (!fp) sta().sdc.clear();
+    if (fresh) sta().sdc.clear();
     sta().par.invalidateAll();
     sta().invalidate();
   });

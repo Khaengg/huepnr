@@ -3,7 +3,6 @@ source [file dirname [info script]]/util.tcl
 load_netlist sky130hd spi spi
 initialize_floorplan -utilization 40 -core_space 2 -site $pdk(site)
 pdk_floorplan
-proc pitch_for {core pitch} { expr {min($pitch, floor($core / 2.0 / 0.02) * 0.02)} }
 lassign [core_area] a b c d
 pdk_power_grid [expr {$c - $a}] [expr {$d - $b}]
 global_placement -place_ios -hor_layers $pdk(io_hor) -ver_layers $pdk(io_ver)

@@ -276,6 +276,9 @@ class Sta {
 void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const std::set<std::string>& fields, int digits);
 void reportTimingSummary(Sta& sta, int mm);
 void reportCheckTypes(Sta& sta, bool slew, bool cap, bool fanout, int maxLines);
+// Arrival of a clock at the registers.
+struct ClockLatency { int sinks = 0; double min = 0, max = 0, avg = 0; int first = -1, last = -1; };
+ClockLatency clockLatency(Sta& sta, int clock);
 void reportClockSkew(Sta& sta);
 
 }  // namespace hue

@@ -67,7 +67,7 @@ class DefReader {
       else if (k == "VIAS") { lx_.skipStmt(); while (lx_.accept("-")) via(); end("VIAS"); }
       else if (k == "COMPONENTS") { lx_.skipStmt(); while (lx_.accept("-")) component(); end("COMPONENTS"); }
       else if (k == "PINS") { lx_.skipStmt(); while (lx_.accept("-")) pin(); end("PINS"); }
-      else if (k == "BLOCKAGES") { lx_.skipStmt(); while (lx_.accept("-")) blockage(); end("BLOCKAGES"); }
+      else if (k == "BLOCKAGES") { db_.pblocks.clear(); db_.rblocks.clear(); lx_.skipStmt(); while (lx_.accept("-")) blockage(); end("BLOCKAGES"); }
       else if (k == "SPECIALNETS") { lx_.skipStmt(); while (lx_.accept("-")) net(true); end("SPECIALNETS"); }
       else if (k == "NETS") { lx_.skipStmt(); while (lx_.accept("-")) net(false); end("NETS"); }
       else if (k == "PROPERTYDEFINITIONS" || k == "REGIONS" || k == "GROUPS" || k == "FILLS" || k == "NONDEFAULTRULES" ||
@@ -310,6 +310,11 @@ class DefReader {
       else warn("DEF", 8, "net %s is not in the netlist", n.c_str());
     }
     if (id >= 0 && special) db_.nets[id].special = true;
+    if (id >= 0 && !fp_) {  // the file replaces the routes that are there
+      Net& N = db_.nets[id];
+      if (special) { N.swires.clear(); N.svias.clear(); }
+      else { N.wires.clear(); N.vias.clear(); N.patches.clear(); N.guides.clear(); N.routed = false; }
+    }
     while (!lx_.accept(";")) {
       std::string k = lx_.str();
       if (k == "(") {

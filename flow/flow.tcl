@@ -13,13 +13,6 @@ set root [file dirname [file dirname [file normalize [info script]]]]
 
 # ---------------------------------------------------------------- helpers
 
-proc pitch_for {core pitch} {
-  # Two straps of each net at least, on a grid of 0.02 um.
-  set p $pitch
-  if {$p > $core / 2.0} { set p [expr {floor($core / 2.0 / 0.02) * 0.02}] }
-  return $p
-}
-
 proc stage {name body} {
   global cfg stages
   set i [lsearch $stages $name]

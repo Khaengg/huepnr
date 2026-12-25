@@ -348,6 +348,13 @@ void registerAll() {
   });
   addCmd("log_file", "shell", "copy all messages to a file", {}, {"-append"}, 0, 1, [](Args& a) { setLogFile(a.pos.empty() ? "" : a.pos[0], a.flag("-append")); });
   addCmd("write_metrics", "shell", "write the collected metrics as JSON", {}, {}, 1, 1, [](Args& a) {
+    Sta& sta = app().sta;
+    if (app().db.linked && std::any_of(sta.sdc.clocks.begin(), sta.sdc.clocks.end(), [](const Clock& c) { return !c.dead; })) {
+      metric("setup_wns", sta.wns(MAX) / sta.timeUnit);
+      metric("setup_tns", sta.tns(MAX) / sta.timeUnit);
+      metric("hold_wns", sta.wns(MIN) / sta.timeUnit);
+      metric("hold_tns", sta.tns(MIN) / sta.timeUnit);
+    }
     FILE* f = fopen(a.pos[0].c_str(), "w");
     if (!f) throw Error("cannot write " + a.pos[0]);
     fprintf(f, "{\n");
