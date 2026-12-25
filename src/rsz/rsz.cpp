@@ -154,6 +154,8 @@ int Resizer::insertBuffer(int net, const std::vector<int>& loads, int macro, Poi
   Edit e{};
   e.k = Edit::BUFFER; e.inst = b; e.net = net; e.newNet = nn; e.loads = loads;
   for (int p : loads) { db_.disconnect(p); db_.connect(p, nn); }
+  // An output port keeps the net that carries its name.
+  for (int p : loads) if (db_.pins[p].inst < 0 && db_.pinName(p) == db_.nets[net].name) { db_.swapNetNames(net, nn); e.p = 1; break; }
   db_.connect(sta_.pinOfPort(b, lc->bufIn), net);
   db_.connect(sta_.pinOfPort(b, lc->bufOut), nn);
   usedArea_ += area(macro);
@@ -183,6 +185,7 @@ void Resizer::undo(size_t mark) {
     else if (e.k == Edit::PINS) swapPins(e.p, e.q);
     else {
       for (int p : e.loads) { db_.disconnect(p); db_.connect(p, e.net); }
+      if (e.p) db_.swapNetNames(e.net, e.newNet);
       usedArea_ -= area(db_.insts[e.inst].macro);
       db_.deleteInst(e.inst);
       db_.deleteNet(e.newNet);

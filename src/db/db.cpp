@@ -203,6 +203,12 @@ std::string Db::uniqueInstName(const std::string& prefix) {
     if (!instByName.count(n)) return n;
   }
 }
+void Db::swapNetNames(int a, int b) {
+  std::swap(nets[a].name, nets[b].name);
+  netByName[nets[a].name] = a;
+  netByName[nets[b].name] = b;
+}
+
 std::string Db::uniqueNetName(const std::string& prefix) {
   int& k = uniq_["n:" + prefix];
   for (;;) {

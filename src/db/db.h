@@ -280,6 +280,7 @@ class Db {
   std::string uniqueNetName(const std::string& prefix);
   int findInst(const std::string& n) const;
   int findNet(const std::string& n) const;
+  void swapNetNames(int a, int b);
   int findPort(const std::string& n) const;
   // "inst/term" or a port name; -1 when missing.
   int findPin(const std::string& n) const;
