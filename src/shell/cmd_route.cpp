@@ -1,8 +1,11 @@
 // Routing commands.
+#include "drt/drt.h"
 #include "grt/grt.h"
 #include "io/io.h"
 #include "shell/shell.h"
 #include "util/log.h"
+
+#include <map>
 
 namespace hue {
 
@@ -74,12 +77,41 @@ void registerRoute() {
     if (a.has("-guide_file")) writeGuides(db(), a.str("-guide_file"));
     useGlobalParasitics();
   });
+  addCmd("detailed_route", G, "route the nets on tracks without rule violations",
+         {"-output_drc", "-output_maze", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step", "-or_seed", "-or_k", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer", "-via_in_pin_top_layer", "-repair_pdn_vias", "-min_access_points"},
+         {"-quiet", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
+    DrtOptions o;
+    const GrtOptions& g = app().grt.ready() ? app().grt.options() : grtOptions();
+    o.minLevel = g.minLevel; o.maxLevel = g.maxLevel; o.clkMinLevel = g.clkMinLevel; o.clkMaxLevel = g.clkMaxLevel;
+    o.iterations = std::max(1, std::min(100, a.integer("-iterations", a.integer("-droute_end_iter", 40))));
+    o.verbose = !a.flag("-quiet");
+    DrtResult r = detailedRoute(db(), o);
+    if (a.has("-output_drc")) writeDrcReport(db(), checkRoutes(db()), a.str("-output_drc"));
+    a.ret(strf("%d", r.violations));
+  });
+  addCmd("check_drc", G, "check the routes against the rules of the technology LEF", {"-output_file", "-max_lines"}, {}, 0, 0, [](Args& a) {
+    auto v = checkRoutes(db());
+    if (a.has("-output_file")) writeDrcReport(db(), v, a.str("-output_file"));
+    std::map<std::pair<std::string, std::string>, int> c;
+    for (auto& x : v) c[{drcKindName(x.kind), db().tech.layers[x.layer].name}]++;
+    for (auto& x : c) out("%-16s %-10s %6d", x.first.first.c_str(), x.first.second.c_str(), x.second);
+    int lines = a.integer("-max_lines", 0);
+    for (size_t i = 0; i < v.size() && (int)i < lines; i++) {
+      auto nm = [&](int n) { return n < 0 ? std::string("obstruction") : db().nets[n].name; };
+      out("  %-12s %-8s (%.3f %.3f) (%.3f %.3f)  %s  %s", drcKindName(v[i].kind), db().tech.layers[v[i].layer].name.c_str(), db().toUm(v[i].r.lx), db().toUm(v[i].r.ly), db().toUm(v[i].r.hx), db().toUm(v[i].r.hy), nm(v[i].a).c_str(), nm(v[i].b).c_str());
+    }
+    info("DRT", 12, "%d violations", (int)v.size());
+    a.ret(strf("%d", (int)v.size()));
+  });
+  addCmd("check_routes", G, "look for nets whose pins are not connected", {}, {}, 0, 0, [](Args& a) {
+    int c = checkConnectivity(db(), nullptr, true);
+    info("DRT", 13, "%d open nets", c);
+    a.ret(strf("%d", c));
+  });
   addCmd("report_congestion", G, "use of the routing layers", {}, {}, 0, 0, [](Args&) {
     if (!app().grt.ready()) throw Error("run global_route first");
     app().grt.report();
   });
-  addCmd("write_guides", G, "write the global routes", {}, {}, 1, 1, [](Args& a) { writeGuides(db(), a.pos[0]); });
-  addCmd("read_guides", G, "read global routes", {}, {}, 1, 1, [](Args& a) { readGuides(db(), a.pos[0]); });
 }
 
 }  // namespace hue

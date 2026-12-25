@@ -1,0 +1,1165 @@
+#include "drt/drt.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <set>
+
+#include "util/log.h"
+#include "util/parallel.h"
+
+namespace hue {
+namespace {
+
+double tune(const char* k, double d) { const char* v = getenv(k); return v ? atof(v) : d; }
+
+// Routing grid of one level.
+struct GL {
+  int level = 0, layer = -1;
+  bool H = true;
+  int hw = 0, w = 0, sp = 0, pitch = 0;
+  std::vector<int> T, C;         // track positions, crossing positions along the tracks
+  std::vector<int> up, dn;       // per crossing: track index on the level above / below, or -1
+  std::vector<int> t2up, t2dn;   // per track: crossing index on the level above / below
+  std::vector<int> tg, cg;       // tile of a track (across) and of a crossing (along)
+  std::vector<int> tOff, cOff;   // index inside the tile
+  std::vector<int> tCnt, cCnt;   // number of tracks / crossings per tile
+  size_t base = 0;
+  int nt = 0, nc = 0;
+  size_t id(int t, int c) const { return base + (size_t)t * nc + c; }
+  Point at(int t, int c) const { return H ? Point(C[c], T[t]) : Point(T[t], C[c]); }
+  Rect jog(int t, int c) const { return H ? Rect(C[c] - hw, T[t] - hw, C[c] + hw, T[t + 1] + hw) : Rect(T[t] - hw, C[c] - hw, T[t + 1] + hw, C[c] + hw); }
+};
+
+// Own cuts count several times: no other net can resolve such a conflict.
+const int kOwnCut = 4;
+// Price of wire against the preferred direction.
+const float kJog = 4.f;
+
+struct Ap {                      // a way to enter a pin
+  int l = 0, t = 0, c = 0;       // node on a routable level
+  int via = -1;                  // via down to the pin, or -1 when the node lies on the pin
+  Point p;                       // via position
+  float cost = 0;
+};
+
+struct Node { int l, t, c; };
+
+struct HeapE {
+  float f, g;
+  int k;                         // node in the scratch arrays
+  int l, t, c;
+  bool operator<(const HeapE& o) const { return f > o.f; }
+};
+
+struct Scratch {
+  std::vector<int> blk;          // per level and tile: block number or -1
+  std::vector<int> used;
+  std::vector<int> base;         // per block: first node
+  std::vector<float> fac;        // per block: cost factor
+  std::vector<float> g;
+  std::vector<uint8_t> from;
+  std::vector<uint32_t> st;
+  std::vector<int> apAt;         // per node: target access point or -1
+  uint32_t stamp = 0;
+  std::vector<HeapE> heap;
+  int64_t pops = 0;
+};
+
+class DRouter {
+ public:
+  DRouter(Db& db, const DrtOptions& o) : db_(db), T_(db.tech), opt_(o) {}
+  DrtResult run();
+
+ private:
+  Db& db_;
+  const Tech& T_;
+  DrtOptions opt_;
+  int lo_ = 0, hi_ = 0;          // routable levels
+  std::vector<GL> G_;            // by level
+  std::vector<int> dv_;          // default via from level l to l + 1
+  std::vector<int> cutPitch_;    // smallest centre distance of two cuts above level l
+  // One counter per wire piece (crossing c to c + 1), per via down from a node, and per jog
+  // (track t to t + 1 against the preferred direction).
+  struct Field { std::vector<uint8_t> w, v, j; };
+  Field H_, D_, R_, K_;          // fixed metal, routed metal, reserved pin entries, history
+  int jogMax_ = 0;               // highest level with jogs
+  LayerShapes fixed_;
+  int tile_ = 0, ntx_ = 0, nty_ = 0;
+  float viaCost_ = 0, conf_ = 0, hist_ = 0, resv_ = 0;
+  int unit_ = 0;
+  std::vector<std::vector<Ap>> aps_;   // per database pin
+  std::vector<char> want_;             // nets to route
+  std::vector<int> fails_;
+  int noAccess_ = 0;
+
+  void makeGrid();
+  void chooseVias();
+  void stamp(int level, const Rect& r, bool hard, int d) { stampTo(level, r, hard ? H_ : D_, d); }
+  void stampTo(int level, const Rect& r, Field& F, int d);
+  void reserve(int net, int sign);  // keeps other nets away from the few places where a pin can be entered
+  void stampCut(int level, const Rect& r, bool hard, int d);  // cuts between level and level + 1
+  void stampNet(int net, int d);
+  void stampPins(int net, int d);
+  // 255 is sticky, so a saturated counter never goes back to a wrong value.
+  static void add(uint8_t& v, int d) {
+    if (v == 255) return;
+    int x = v + d;
+    v = (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x);
+  }
+  bool viaClash(const Rect& pad, const Rect& r, const Layer& L, int rw) const;
+  void makeAccess();
+  void accessFor(int pin, std::vector<Ap>& out);
+  bool fixedClash(int layer, const Rect& r, int net) const;
+  void netRegion(int net, int grow, Scratch& s, Rect& box) const;
+  Rect netWindow(int net, int grow) const;
+  bool routeNet(int net, Scratch& s, int grow, bool allowHard);
+  int loc(const Scratch& s, int l, int t, int c) const {
+    const GL& g = G_[l];
+    int tl = g.H ? g.tg[t] * ntx_ + g.cg[c] : g.cg[c] * ntx_ + g.tg[t];
+    int b = s.blk[(size_t)(l - lo_) * ntx_ * nty_ + tl];
+    if (b < 0) return -1;
+    return s.base[b] + g.tOff[t] * g.cCnt[g.cg[c]] + g.cOff[c];
+  }
+  float facAt(const Scratch& s, int l, int t, int c) const {
+    const GL& g = G_[l];
+    int tl = g.H ? g.tg[t] * ntx_ + g.cg[c] : g.cg[c] * ntx_ + g.tg[t];
+    int b = s.blk[(size_t)(l - lo_) * ntx_ * nty_ + tl];
+    return b < 0 ? 1.f : s.fac[b];
+  }
+  float apCost(const Ap& a, bool hard) const;
+  void finishNet(int net, const std::vector<std::vector<Node>>& paths, const std::vector<Ap>& used);
+  void fixArea(int net);
+  void fillNotches(int net);
+  int conflictsOf(int level, const Rect& r) const;
+  void routeBatch(const std::vector<int>& nets, int grow, std::vector<Scratch>& scr);
+  void addHistory(const DrcViolation& v);
+};
+
+void DRouter::makeGrid() {
+  int L = T_.numRouting();
+  int top = 0, bot = 99;
+  for (int v : {opt_.maxLevel, opt_.clkMaxLevel}) if (v > 0) top = std::max(top, v);
+  for (int v : {opt_.minLevel, opt_.clkMinLevel}) if (v > 0) bot = std::min(bot, v);
+  lo_ = bot == 99 ? std::min(2, L - 1) : bot;
+  hi_ = top == 0 ? L : std::min(top, L);
+  G_.assign(L + 2, {});
+  auto coords = [&](int l) {
+    std::vector<int> v;
+    const Layer& Y = T_.rl(l);
+    for (auto& g : db_.tracks) if (g.layer == Y.idx && g.vertical != Y.horizontal) for (int k = 0; k < g.count; k++) v.push_back(g.start + k * g.step);
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+    int a = Y.horizontal ? db_.die.ly : db_.die.lx, b = Y.horizontal ? db_.die.hy : db_.die.hx;
+    std::vector<int> r;
+    for (int x : v) if (x - Y.width / 2 >= a && x + Y.width / 2 <= b) r.push_back(x);
+    return r;
+  };
+  std::vector<std::vector<int>> tr(L + 2);
+  for (int l = 1; l <= L; l++) tr[l] = coords(l);
+  size_t base = 0;
+  int p2 = T_.rl(std::min(L, lo_ + 1)).pitch();
+  tile_ = 15 * p2;
+  ntx_ = std::max(1, (db_.die.w() + tile_ - 1) / tile_);
+  nty_ = std::max(1, (db_.die.h() + tile_ - 1) / tile_);
+  for (int l = lo_; l <= hi_; l++) {
+    GL& g = G_[l];
+    const Layer& Y = T_.rl(l);
+    g.level = l;
+    g.layer = Y.idx;
+    g.H = Y.horizontal;
+    g.w = Y.width;
+    g.hw = Y.width / 2;
+    g.pitch = Y.pitch();
+    g.sp = Y.spacingFor(Y.width, 0);
+    g.T = tr[l];
+    if (g.T.empty()) fail("DRT", 1, "layer %s has no tracks", Y.name.c_str());
+    std::vector<int> c;
+    for (int k : {l - 1, l + 1}) if (k >= 1 && k <= (k < l ? L : hi_) && T_.rl(k).horizontal != Y.horizontal) c.insert(c.end(), tr[k].begin(), tr[k].end());
+    std::sort(c.begin(), c.end());
+    c.erase(std::unique(c.begin(), c.end()), c.end());
+    int a = g.H ? db_.die.lx : db_.die.ly, b = g.H ? db_.die.hx : db_.die.hy;
+    for (int x : c) if (x - g.hw >= a && x + g.hw <= b) g.C.push_back(x);
+    g.nt = (int)g.T.size();
+    g.nc = (int)g.C.size();
+    g.base = base;
+    base += (size_t)g.nt * g.nc;
+  }
+  auto indexOf = [](const std::vector<int>& v, int x) { auto it = std::lower_bound(v.begin(), v.end(), x); return it != v.end() && *it == x ? (int)(it - v.begin()) : -1; };
+  for (int l = lo_; l <= hi_; l++) {
+    GL& g = G_[l];
+    g.up.assign(g.nc, -1);
+    g.dn.assign(g.nc, -1);
+    bool u = l < hi_ && T_.rl(l + 1).horizontal != g.H, d = l > lo_ && T_.rl(l - 1).horizontal != g.H;
+    for (int c = 0; c < g.nc; c++) { if (u) g.up[c] = indexOf(G_[l + 1].T, g.C[c]); if (d) g.dn[c] = indexOf(G_[l - 1].T, g.C[c]); }
+    g.t2up.assign(g.nt, -1);
+    g.t2dn.assign(g.nt, -1);
+    for (int t = 0; t < g.nt; t++) { if (u) g.t2up[t] = indexOf(G_[l + 1].C, g.T[t]); if (d) g.t2dn[t] = indexOf(G_[l - 1].C, g.T[t]); }
+    int ox = db_.die.lx, oy = db_.die.ly;
+    int nT = g.H ? nty_ : ntx_, nC = g.H ? ntx_ : nty_;
+    g.tCnt.assign(nT, 0);
+    g.cCnt.assign(nC, 0);
+    g.tg.resize(g.nt); g.tOff.resize(g.nt); g.cg.resize(g.nc); g.cOff.resize(g.nc);
+    for (int t = 0; t < g.nt; t++) { int k = std::min(nT - 1, (g.T[t] - (g.H ? oy : ox)) / tile_); g.tg[t] = k; g.tOff[t] = g.tCnt[k]++; }
+    for (int c = 0; c < g.nc; c++) { int k = std::min(nC - 1, (g.C[c] - (g.H ? ox : oy)) / tile_); g.cg[c] = k; g.cOff[c] = g.cCnt[k]++; }
+  }
+  jogMax_ = std::min(hi_, lo_ + 2);
+  size_t jn = 0;
+  for (int l = lo_; l <= jogMax_; l++) jn = G_[l].base + (size_t)G_[l].nt * G_[l].nc;
+  for (auto* f : {&H_, &D_, &R_, &K_}) { f->w.assign(base, 0); f->v.assign(base, 0); f->j.assign(jn, 0); }
+  unit_ = p2;
+  viaCost_ = 4.f * p2;
+  if (opt_.verbose) info("DRT", 2, "routing levels %s to %s, %.1f M grid nodes", T_.rl(lo_).name.c_str(), T_.rl(hi_).name.c_str(), base * 1e-6);
+}
+
+// The via that stays closest to the wires of both layers.
+void DRouter::chooseVias() {
+  int L = T_.numRouting();
+  dv_.assign(L + 2, -1);
+  cutPitch_.assign(L + 2, 0);
+  for (int l = std::max(1, lo_ - 1); l < hi_; l++) {
+    double best = 1e18;
+    const Layer &A = T_.rl(l), &B = T_.rl(l + 1);
+    for (size_t i = 0; i < T_.vias.size(); i++) {
+      const ViaDef& v = T_.vias[i];
+      if (v.fromDef || v.bot != A.idx || v.top != B.idx || v.cutR.size() != 1) continue;
+      int pa = A.horizontal ? v.botBox.h() : v.botBox.w(), pb = B.horizontal ? v.topBox.h() : v.topBox.w();
+      double c = std::max(0, pa - A.width) + std::max(0, pb - B.width) + 1e-7 * (double)(v.botBox.area() + v.topBox.area()) / A.width + (v.isDefault ? 0 : 1000);
+      if (c < best) { best = c; dv_[l] = (int)i; }
+    }
+    if (dv_[l] >= 0) cutPitch_[l] = T_.vias[dv_[l]].cutBox.maxDim() + T_.layers[T_.cuts[l]].spacing;
+    if (dv_[l] < 0) fail("DRT", 3, "no via between %s and %s in the technology", A.name.c_str(), B.name.c_str());
+  }
+}
+
+bool DRouter::viaClash(const Rect& p, const Rect& r, const Layer& L, int rw) const {
+  int dx = gapX(p, r), dy = gapY(p, r);
+  if (dx == 0 && dy == 0) return true;
+  int prl = dx == 0 ? std::min(p.hx, r.hx) - std::max(p.lx, r.lx) : dy == 0 ? std::min(p.hy, r.hy) - std::max(p.ly, r.ly) : -1;
+  int s = L.spacingFor(std::max(p.minDim(), rw), prl);
+  return (double)dx * dx + (double)dy * dy < (double)s * s;
+}
+
+void DRouter::stampTo(int l, const Rect& r, Field& F, int d) {
+  if (l < 1 || l > hi_) return;
+  const Layer& Y = T_.rl(l);
+  int rw = r.minDim();
+  if (l >= lo_) {
+    GL& g = G_[l];
+    // Wires.
+    int plo = g.H ? r.ly : r.lx, phi = g.H ? r.hy : r.hx, alo = g.H ? r.lx : r.ly, ahi = g.H ? r.hx : r.hy;
+    int s1 = Y.spacingFor(std::max(rw, g.w), ahi - alo), s0 = Y.spacingFor(std::max(rw, g.w), -1);
+    int t0 = (int)(std::upper_bound(g.T.begin(), g.T.end(), plo - g.hw - s1) - g.T.begin());
+    int t1 = (int)(std::lower_bound(g.T.begin(), g.T.end(), phi + g.hw + s1) - g.T.begin());
+    for (int t = t0; t < t1; t++) {
+      int dy = std::max({0, plo - (g.T[t] + g.hw), g.T[t] - g.hw - phi});
+      double ext = dy == 0 ? s0 : dy < s0 ? std::sqrt((double)s0 * s0 - (double)dy * dy) : 0;
+      double a = alo - g.hw - ext, b = ahi + g.hw + ext;
+      // Pieces (c, c + 1) that reach into the open interval (a, b).
+      int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), a, [](double x, int y) { return x < y; }) - g.C.begin()) - 1;
+      int c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), b, [](int x, double y) { return x < y; }) - g.C.begin()) - 1;
+      c0 = std::max(c0, 0);
+      c1 = std::min(c1, g.nc - 2);
+      size_t q = g.id(t, 0);
+      for (int c = c0; c <= c1; c++) add(F.w[q + c], d);
+    }
+    if (l <= jogMax_) {
+      int sj = Y.spacingFor(std::max(rw, g.w), r.maxDim());
+      int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), alo - g.hw - sj) - g.C.begin()), c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), ahi + g.hw + sj) - g.C.begin());
+      int j0 = std::max(0, t0 - 1), j1 = std::min(g.nt - 1, t1);
+      for (int t = j0; t < j1; t++) for (int c = c0; c < c1; c++) if (viaClash(g.jog(t, c), r, Y, rw)) add(F.j[g.id(t, c)], d);
+    }
+  }
+  // Vias whose upper pad (from below) or lower pad (to the level above) is on this layer.
+  int sx = Y.maxSpacing() == 0 ? 0 : Y.spacingFor(std::max(rw, Y.width), r.maxDim());
+  for (int k = 0; k < 2; k++) {
+    int ul = k == 0 ? l : l + 1;  // level of the node that owns the via
+    if (ul < lo_ || ul > hi_ || ul - 1 < 1 || dv_[ul - 1] < 0) continue;
+    if (k == 1 && l < lo_) continue;  // pads on the pin layer are handled by pin access
+    const ViaDef& v = T_.vias[dv_[ul - 1]];
+    const Rect& pad = k == 0 ? v.topBox : v.botBox;
+    const GL& g = G_[ul];
+    int x0 = r.lx - sx - pad.hx, x1 = r.hx + sx - pad.lx, y0 = r.ly - sx - pad.hy, y1 = r.hy + sx - pad.ly;
+    int plo = g.H ? y0 : x0, phi = g.H ? y1 : x1, alo = g.H ? x0 : y0, ahi = g.H ? x1 : y1;
+    int t0 = (int)(std::lower_bound(g.T.begin(), g.T.end(), plo) - g.T.begin()), t1 = (int)(std::upper_bound(g.T.begin(), g.T.end(), phi) - g.T.begin());
+    int c0 = (int)(std::lower_bound(g.C.begin(), g.C.end(), alo) - g.C.begin()), c1 = (int)(std::upper_bound(g.C.begin(), g.C.end(), ahi) - g.C.begin());
+    for (int t = t0; t < t1; t++)
+      for (int c = c0; c < c1; c++) {
+        if (ul > lo_ && g.dn[c] < 0) continue;
+        Point p = g.at(t, c);
+        if (viaClash(pad.shift(p.x, p.y), r, Y, rw)) add(F.v[g.id(t, c)], d);
+      }
+  }
+}
+
+void DRouter::stampCut(int l, const Rect& r, bool hard, int d) {
+  int ul = l + 1;
+  if (ul < lo_ || ul > hi_ || dv_[l] < 0) return;
+  const Layer& C = T_.layers[T_.cuts[l]];
+  const Rect& cut = T_.vias[dv_[l]].cutBox;
+  const GL& g = G_[ul];
+  auto& V = hard ? H_.v : D_.v;
+  int s = C.spacing;
+  int x0 = r.lx - s - cut.hx, x1 = r.hx + s - cut.lx, y0 = r.ly - s - cut.hy, y1 = r.hy + s - cut.ly;
+  int plo = g.H ? y0 : x0, phi = g.H ? y1 : x1, alo = g.H ? x0 : y0, ahi = g.H ? x1 : y1;
+  int t0 = (int)(std::upper_bound(g.T.begin(), g.T.end(), plo) - g.T.begin()), t1 = (int)(std::lower_bound(g.T.begin(), g.T.end(), phi) - g.T.begin());
+  int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), alo) - g.C.begin()), c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), ahi) - g.C.begin());
+  for (int t = t0; t < t1; t++)
+    for (int c = c0; c < c1; c++) {
+      if (ul > lo_ && g.dn[c] < 0) continue;
+      Point p = g.at(t, c);
+      Rect q = cut.shift(p.x, p.y);
+      double dx = gapX(q, r), dy = gapY(q, r);
+      if (dx * dx + dy * dy < (double)s * s) add(V[g.id(t, c)], d);
+    }
+}
+
+void DRouter::stampNet(int n, int d) {
+  const Net& N = db_.nets[n];
+  for (auto& w : N.wires) stamp(T_.layers[w.layer].level, w.rect(), false, d);
+  for (auto& p : N.patches) stamp(T_.layers[p.layer].level, p.r, false, d);
+  for (auto& v : N.vias) {
+    const ViaDef& D = T_.vias[v.via];
+    int l = T_.layers[D.bot].level;
+    stamp(l, D.botBox.shift(v.p.x, v.p.y), false, d);
+    stamp(l + 1, D.topBox.shift(v.p.x, v.p.y), false, d);
+    for (auto& c : D.cutR) stampCut(l, c.shift(v.p.x, v.p.y), false, d);
+  }
+}
+
+void DRouter::stampPins(int n, int d) {
+  std::vector<LShape> s;
+  for (int p : db_.nets[n].pins) {
+    s.clear();
+    db_.pinShapes(p, s);
+    for (auto& q : s) {
+      const Layer& L = T_.layers[q.layer];
+      if (L.isRouting() && L.level >= lo_) stamp(L.level, q.r, true, d);
+      else if (L.isCut()) stampCut(L.level, q.r, true, d);
+    }
+  }
+}
+
+void DRouter::reserve(int n, int sign) {
+  for (int p : db_.nets[n].pins) {
+    auto& A = aps_[p];
+    // One entry per node; sliding positions share it.
+    std::vector<const Ap*> u;
+    for (auto& a : A) {
+      if (a.via < 0) continue;
+      bool dup = false;
+      for (auto* b : u) if (b->l == a.l && b->t == a.t && b->c == a.c) dup = true;
+      if (!dup) u.push_back(&a);
+    }
+    if (u.empty()) continue;
+    int w = std::max(1, 12 / (int)u.size());
+    for (auto* a : u) stampTo(a->l, T_.vias[a->via].topBox.shift(a->p.x, a->p.y), R_, sign * w);
+  }
+}
+
+bool DRouter::fixedClash(int layer, const Rect& r, int net) const {
+  const Layer& L = T_.layers[layer];
+  bool bad = false;
+  int m = L.isCut() ? L.spacing : L.spacingFor(std::max(L.width, r.minDim()), 0);
+  // Wide shapes can ask for more than the default spacing.
+  int ms = L.isCut() ? m : L.maxSpacing();
+  fixed_.idx[layer].query(r.bloat(ms), [&](int i) {
+    if (bad) return;
+    const DShape& q = fixed_.s[layer][i];
+    if (q.net == net) return;
+    if (L.isCut()) { double dx = gapX(q.r, r), dy = gapY(q.r, r); if (dx * dx + dy * dy < (double)m * m) bad = true; }
+    else if (viaClash(r, q.r, L, q.r.minDim())) bad = true;
+  });
+  return bad;
+}
+
+static bool coveredBy(const Rect& r, const std::vector<Rect>& c) {
+  for (auto& q : c) if (q.contains(r)) return true;
+  if (c.size() < 2) return false;
+  std::vector<Rect> v;
+  for (auto& q : c) if (q.touches(r)) v.push_back(q.intersect(r));
+  return unionArea(v) == r.area();
+}
+
+void DRouter::accessFor(int pin, std::vector<Ap>& out) {
+  std::vector<LShape> s;
+  db_.pinShapes(pin, s);
+  int net = db_.pins[pin].net;
+  std::map<int, std::vector<Rect>> byLevel;
+  for (auto& q : s) if (T_.layers[q.layer].isRouting()) byLevel[T_.layers[q.layer].level].push_back(q.r);
+  auto range = [](const std::vector<int>& v, int a, int b, int& i0, int& i1) {
+    i0 = (int)(std::lower_bound(v.begin(), v.end(), a) - v.begin());
+    i1 = (int)(std::upper_bound(v.begin(), v.end(), b) - v.begin());
+  };
+  for (auto& kv : byLevel) {
+    int lp = kv.first;
+    auto& R = kv.second;
+    if (lp >= lo_ && lp <= hi_) {  // straight onto the pin
+      const GL& g = G_[lp];
+      for (auto& r : R) {
+        int plo = g.H ? r.ly : r.lx, phi = g.H ? r.hy : r.hx, alo = g.H ? r.lx : r.ly, ahi = g.H ? r.hx : r.hy;
+        int t0, t1, c0, c1;
+        range(g.T, plo + g.hw, phi - g.hw, t0, t1);
+        if (t0 >= t1) range(g.T, plo, phi, t0, t1);
+        range(g.C, alo + g.hw, ahi - g.hw, c0, c1);
+        if (c0 >= c1) range(g.C, alo, ahi, c0, c1);
+        int tm = std::max(1, (t1 - t0 + 5) / 6), cm = std::max(1, (c1 - c0 + 5) / 6);
+        for (int t = t0; t < t1; t += tm) for (int c = c0; c < c1; c += cm) out.push_back({lp, t, c, -1, g.at(t, c), 0});
+        if (c0 >= c1 && g.nc > 0) {
+          // Shorter than the distance between two crossings: walk to the closest one on each side.
+          int m = (alo + ahi) / 2;
+          for (int c : {c0 - 1, c0}) if (c >= 0 && c < g.nc) for (int t = t0; t < t1; t += tm) out.push_back({lp, t, c, -1, g.H ? Point(m, g.T[t]) : Point(g.T[t], m), (float)std::abs(g.C[c] - m)});
+        }
+      }
+      if (!out.empty()) continue;
+    }
+    int ul = lp + 1;
+    if (ul < lo_ || ul > hi_) continue;
+    // A via from the level above.
+    const GL& g = G_[ul];
+    const Layer &A = T_.rl(lp), &B = T_.rl(ul), &C = T_.layers[T_.cuts[lp]];
+    Rect box = Rect::empty();
+    for (auto& r : R) box.merge(r);
+    int plo = g.H ? box.ly : box.lx, phi = g.H ? box.hy : box.hx, alo = g.H ? box.lx : box.ly, ahi = g.H ? box.hx : box.hy;
+    int t0, t1;
+    range(g.T, plo, phi, t0, t1);
+    auto tryAt = [&](int t, int c, int along, float extra) {
+      Point p = g.H ? Point(along, g.T[t]) : Point(g.T[t], along);
+      int bv = -1;
+      float bc = 1e9;
+      for (size_t i = 0; i < T_.vias.size(); i++) {
+        const ViaDef& v = T_.vias[i];
+        if (v.fromDef || v.bot != A.idx || v.top != B.idx || v.cutR.size() != 1) continue;
+        Rect cut = v.cutBox.shift(p.x, p.y), pad = v.botBox.shift(p.x, p.y), top = v.topBox.shift(p.x, p.y);
+        if (!coveredBy(cut, R)) continue;
+        float cost = extra;
+        if (!coveredBy(pad, R)) {
+          if (fixedClash(A.idx, pad, net)) continue;
+          // The pad may not leave a slot next to the metal of its own pin.
+          bool slot = false;
+          int sp = A.spacingFor(A.width, 0);
+          for (auto& r : R) {
+            double dx = gapX(pad, r), dy = gapY(pad, r);
+            if ((dx > 0 || dy > 0) && dx * dx + dy * dy < (double)sp * sp) slot = true;
+          }
+          if (slot) continue;
+          cost += 0.6f * viaCost_;
+        }
+        if (fixedClash(B.idx, top, net) || fixedClash(C.idx, cut, net)) continue;
+        cost += 0.2f * std::max(0, (g.H ? top.h() : top.w()) - g.w);
+        if (cost < bc) { bc = cost; bv = (int)i; }
+      }
+      if (bv < 0) return false;
+      out.push_back({ul, t, c, bv, p, bc});
+      return true;
+    };
+    int c0, c1;
+    range(g.C, alo, ahi, c0, c1);
+    size_t before = out.size();
+    for (int t = t0; t < t1; t++) for (int c = c0; c < c1; c++) tryAt(t, c, g.C[c], 0);
+    if (out.size() - before < 3) {
+      // Between the crossings: positions that line the cut up with the pin shapes.
+      std::vector<int> pos;
+      const int grid = std::max(1, T_.mfgGrid);
+      auto put = [&](int a) { a = (a + grid / 2) / grid * grid; if (a >= alo && a <= ahi) pos.push_back(a); };
+      int ch = 0;
+      for (size_t i = 0; i < T_.vias.size(); i++) if (!T_.vias[i].fromDef && T_.vias[i].bot == A.idx && T_.vias[i].cutR.size() == 1) { ch = (g.H ? T_.vias[i].cutBox.w() : T_.vias[i].cutBox.h()) / 2; break; }
+      for (auto& r : R) { int a = g.H ? r.lx : r.ly, b = g.H ? r.hx : r.hy; put((a + b) / 2); put(a + ch); put(b - ch); }
+      int step = std::max(grid, g.pitch / 6 / grid * grid);
+      for (int a = alo; a <= ahi; a += step) put(a);
+      std::sort(pos.begin(), pos.end());
+      pos.erase(std::unique(pos.begin(), pos.end()), pos.end());
+      for (int t = t0; t < t1; t++) {
+        // The three best positions per track that are not too close to each other.
+        std::vector<std::pair<float, int>> c2;
+        for (int a : pos) {
+          int c = (int)(std::lower_bound(g.C.begin(), g.C.end(), a) - g.C.begin());
+          if (c >= g.nc || (c > 0 && a - g.C[c - 1] < g.C[c] - a)) c--;
+          if (c < 0 || g.C[c] == a) continue;
+          c2.emplace_back((float)std::abs(a - g.C[c]), a);
+        }
+        std::sort(c2.begin(), c2.end());
+        std::vector<int> took;
+        for (auto& q : c2) {
+          int a = q.second;
+          bool close = false;
+          for (int b : took) if (std::abs(a - b) < g.w) close = true;
+          if (close || took.size() >= 3) continue;
+          int c = (int)(std::lower_bound(g.C.begin(), g.C.end(), a) - g.C.begin());
+          if (c >= g.nc || (c > 0 && a - g.C[c - 1] < g.C[c] - a)) c--;
+          Rect w = g.H ? Rect(std::min(a, g.C[c]) - g.hw, g.T[t] - g.hw, std::max(a, g.C[c]) + g.hw, g.T[t] + g.hw) : Rect(g.T[t] - g.hw, std::min(a, g.C[c]) - g.hw, g.T[t] + g.hw, std::max(a, g.C[c]) + g.hw);
+          if (fixedClash(B.idx, w, net)) continue;
+          if (tryAt(t, c, a, 0.25f * viaCost_ + q.first)) took.push_back(a);
+        }
+      }
+    }
+  }
+  if (out.size() > 24) {
+    std::stable_sort(out.begin(), out.end(), [](const Ap& a, const Ap& b) { return a.cost < b.cost; });
+    out.resize(24);
+  }
+}
+
+void DRouter::makeAccess() {
+  aps_.assign(db_.pins.size(), {});
+  std::vector<int> todo;
+  for (size_t n = 0; n < db_.nets.size(); n++) if (want_[n]) for (int p : db_.nets[n].pins) todo.push_back(p);
+  parallelDynamic((int)todo.size(), [&](int i, int) { accessFor(todo[i], aps_[todo[i]]); }, 32);
+  int64_t sum = 0;
+  int one = 0;
+  noAccess_ = 0;
+  for (int p : todo) {
+    sum += (int64_t)aps_[p].size();
+    if (aps_[p].size() == 1) one++;
+    if (aps_[p].empty()) { if (++noAccess_ <= 10) warn("DRT", 4, "pin %s has no legal access", db_.pinName(p).c_str()); }
+  }
+  if (opt_.verbose) info("DRT", 5, "%d pins, %.1f access points per pin, %d with only one, %d with none", (int)todo.size(), todo.empty() ? 0.0 : (double)sum / todo.size(), one, noAccess_);
+}
+
+float DRouter::apCost(const Ap& a, bool hard) const {
+  if (a.via < 0) return a.cost;
+  const GL& g = G_[a.l];
+  size_t q = g.id(a.t, a.c);
+  float c = a.cost + viaCost_;
+  int n = D_.v[q];
+  int al = g.H ? a.p.x : a.p.y;
+  if (al != g.C[a.c]) { size_t e = al > g.C[a.c] ? q : q - 1; n = std::max<int>(n, D_.w[e]); }
+  if (n) c += conf_ * 1.5f * unit_ * std::min(n, 4);
+  if (H_.v[q] && hard) c += 50.f * unit_;
+  return c + hist_ * K_.v[q] * unit_;
+}
+
+Rect DRouter::netWindow(int n, int grow) const {
+  Rect b = Rect::empty();
+  auto tl = [&](const Rect& r) {
+    b.merge(Point(std::max(0, std::min(ntx_ - 1, (r.lx - db_.die.lx) / tile_)), std::max(0, std::min(nty_ - 1, (r.ly - db_.die.ly) / tile_))));
+    b.merge(Point(std::max(0, std::min(ntx_ - 1, (r.hx - 1 - db_.die.lx) / tile_)), std::max(0, std::min(nty_ - 1, (r.hy - 1 - db_.die.ly) / tile_))));
+  };
+  const Net& N = db_.nets[n];
+  for (auto& g : N.guides) tl(g.r);
+  for (int p : N.pins) { for (auto& a : aps_[p]) { Point q = G_[a.l].at(a.t, a.c); tl(Rect(q.x, q.y, q.x + 1, q.y + 1)); } Point q = db_.pinLoc(p); tl(Rect(q.x, q.y, q.x + 1, q.y + 1)); }
+  return Rect(std::max(0, b.lx - grow), std::max(0, b.ly - grow), std::min(ntx_ - 1, b.hx + grow), std::min(nty_ - 1, b.hy + grow));
+}
+
+// Collects the blocks of the grid a net may use.
+void DRouter::netRegion(int n, int grow, Scratch& s, Rect& box) const {
+  const Net& N = db_.nets[n];
+  size_t nt = (size_t)ntx_ * nty_;
+  if (s.blk.empty()) s.blk.assign(nt * (hi_ - lo_ + 1), -1);
+  for (int u : s.used) s.blk[u] = -1;
+  s.used.clear();
+  s.base.clear();
+  s.fac.clear();
+  int total = 0;
+  bool ck = N.use == Use::CLOCK;
+  int lmin = ck ? (opt_.clkMinLevel ? opt_.clkMinLevel : lo_) : (opt_.minLevel ? opt_.minLevel : lo_), lmax = ck ? (opt_.clkMaxLevel ? opt_.clkMaxLevel : hi_) : (opt_.maxLevel ? opt_.maxLevel : hi_);
+  auto put = [&](int l, int x, int y, float f) {
+    if (l < lo_ || l > hi_ || x < 0 || y < 0 || x >= ntx_ || y >= nty_) return;
+    if (l > lmax) return;
+    if (l < lmin) f *= 2;  // allowed for reaching pins
+    size_t k = (size_t)(l - lo_) * nt + (size_t)y * ntx_ + x;
+    if (s.blk[k] >= 0) { s.fac[s.blk[k]] = std::min(s.fac[s.blk[k]], f); return; }
+    s.blk[k] = (int)s.base.size();
+    s.used.push_back((int)k);
+    s.base.push_back(total);
+    s.fac.push_back(f);
+    const GL& g = G_[l];
+    total += g.H ? g.tCnt[y] * g.cCnt[x] : g.tCnt[x] * g.cCnt[y];
+  };
+  auto tx = [&](int x) { return std::max(0, std::min(ntx_ - 1, (x - db_.die.lx) / tile_)); };
+  auto ty = [&](int y) { return std::max(0, std::min(nty_ - 1, (y - db_.die.ly) / tile_)); };
+  for (auto& g : N.guides) {
+    int l = std::max(lo_, T_.layers[g.layer].level);
+    for (int y = ty(g.r.ly); y <= ty(g.r.hy - 1); y++) for (int x = tx(g.r.lx); x <= tx(g.r.hx - 1); x++) put(l, x, y, 1.f);
+  }
+  std::vector<int> pinTiles;
+  for (int p : N.pins) for (auto& a : aps_[p]) {
+    Point q = G_[a.l].at(a.t, a.c);
+    int x = tx(q.x), y = ty(q.y);
+    put(a.l, x, y, 1.f);
+    put(a.l + 1, x, y, 1.2f);
+  }
+  size_t m = s.used.size();
+  std::vector<int> cur(s.used.begin(), s.used.end());
+  int dl = grow >= 3 ? 2 : 1;
+  static const float out0 = (float)tune("OUT0", 0.1), out1 = (float)tune("OUT1", 0.05);  // price of leaving the guide
+  for (size_t i = 0; i < m; i++) {
+    int k = cur[i], l = k / (int)nt + lo_, xy = k % (int)nt, x = xy % ntx_, y = xy / ntx_;
+    for (int e = -grow; e <= grow; e++) for (int f = -grow; f <= grow; f++) for (int q = -dl; q <= dl; q++) {
+      if (!e && !f && !q) continue;
+      put(l + q, x + e, y + f, 1.f + out0 + out1 * (std::abs(e) + std::abs(f)) + 0.4f * out0 * std::abs(q));
+    }
+  }
+  if ((int)s.g.size() < total) { s.g.resize(total); s.from.resize(total); s.st.assign(total, 0); s.stamp = 0; s.apAt.resize(total, -1); }
+  box = Rect(0, 0, 0, 0);
+}
+
+bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
+  Net& N = db_.nets[n];
+  Rect dummy;
+  netRegion(n, grow, s, dummy);
+  std::vector<int> pins;
+  for (int p : N.pins) if (!aps_[p].empty()) pins.push_back(p);
+  if (pins.size() < 2) { N.routed = N.pins.size() < 2; return N.routed; }
+  // Start from the pin closest to the middle, which keeps early paths short.
+  {
+    int64_t sx = 0, sy = 0;
+    for (int p : pins) { Point q = db_.pinLoc(p); sx += q.x; sy += q.y; }
+    Point c((int)(sx / (int64_t)pins.size()), (int)(sy / (int64_t)pins.size()));
+    size_t b = 0;
+    int64_t bd = INT64_MAX;
+    for (size_t i = 0; i < pins.size(); i++) { int64_t d = manhattan(db_.pinLoc(pins[i]), c); if (d < bd) { bd = d; b = i; } }
+    std::swap(pins[0], pins[b]);
+  }
+  struct Tgt { int pin; const Ap* a; int next; };
+  std::vector<Tgt> tg;
+  std::vector<int> marked;
+  std::vector<char> done(pins.size(), 0);
+  std::vector<Rect> tbox(pins.size());
+  std::vector<int> tlo(pins.size(), 99), thi(pins.size(), 0);
+  for (size_t i = 1; i < pins.size(); i++) {
+    tbox[i] = Rect::empty();
+    for (auto& a : aps_[pins[i]]) {
+      int k = loc(s, a.l, a.t, a.c);
+      if (k < 0) continue;
+      tg.push_back({(int)i, &a, s.apAt[k]});
+      if (s.apAt[k] < 0) marked.push_back(k);
+      s.apAt[k] = (int)tg.size() - 1;
+      tbox[i].merge(G_[a.l].at(a.t, a.c));
+      tlo[i] = std::min(tlo[i], a.l);
+      thi[i] = std::max(thi[i], a.l);
+    }
+  }
+  std::vector<Node> tree;
+  std::vector<std::vector<Node>> paths;
+  std::vector<Ap> used;
+  std::vector<std::pair<int, Rect>> ownCuts;
+  std::vector<int64_t> dist(pins.size(), INT64_MAX);  // pin to tree
+  std::vector<float> hv;
+  bool full = false;
+  size_t left = pins.size() - 1;
+  bool ok = true;
+  auto cmp = [](const HeapE& a, const HeapE& b) { return a.f > b.f; };
+  while (left > 0) {
+    if (++s.stamp == 0) { std::fill(s.st.begin(), s.st.end(), 0); s.stamp = 1; }
+    uint32_t st = s.stamp;
+    s.heap.clear();
+    // Aim at the pin closest to the tree; other pins count when the search runs into them.
+    int aim = -1;
+    if (tree.empty()) {
+      int64_t bd = INT64_MAX;
+      for (size_t i = 1; i < pins.size(); i++) if (!done[i]) { int64_t d = manhattan(db_.pinLoc(pins[0]), db_.pinLoc(pins[i])); if (d < bd) { bd = d; aim = (int)i; } }
+    } else for (size_t i = 1; i < pins.size(); i++) if (!done[i] && (aim < 0 || dist[i] < dist[aim])) aim = (int)i;
+    const std::array<int, 6> b = {tbox[aim].lx, tbox[aim].ly, tbox[aim].hx, tbox[aim].hy, tlo[aim], thi[aim]};
+    auto h = [&](int l, const Point& p) {
+      int dx = std::max({0, b[0] - p.x, p.x - b[2]}), dy = std::max({0, b[1] - p.y, p.y - b[3]});
+      int v = l < b[4] ? b[4] - l : l > b[5] ? l - b[5] : 0;
+      float e = viaCost_ * v;
+      // On the level of the target, a move across the tracks needs another level and back, or jogs.
+      int across = G_[l].H ? dy : dx;
+      if (v == 0 && across > 0) e = std::min(viaCost_ * (b[4] == b[5] ? 2 : 1), (kJog - 1) * across);
+      return ((float)(dx + dy) + e) * 1.001f;  // among equal costs the node closest to the target comes first
+    };
+    auto pushAt = [&](int k, int l, int t, int c, float g, uint8_t from) {
+      if (s.st[k] == st && s.g[k] <= g) return;
+      s.st[k] = st;
+      s.g[k] = g;
+      s.from[k] = from;
+      s.heap.push_back({g + h(l, G_[l].at(t, c)), g, k, l, t, c});
+      std::push_heap(s.heap.begin(), s.heap.end(), cmp);
+    };
+    auto push = [&](int l, int t, int c, float g, uint8_t from) { int k = loc(s, l, t, c); if (k >= 0) pushAt(k, l, t, c, g, from); };
+    bool first = tree.empty();
+    if (first) for (size_t i = 0; i < aps_[pins[0]].size(); i++) { const Ap& a = aps_[pins[0]][i]; push(a.l, a.t, a.c, apCost(a, allowHard), 0); }
+    else {
+      // Far away parts of the tree only matter when everything close is blocked.
+      float mh = 1e30f;
+      hv.resize(tree.size());
+      for (size_t i = 0; i < tree.size(); i++) { const Node& q = tree[i]; hv[i] = h(q.l, G_[q.l].at(q.t, q.c)); mh = std::min(mh, hv[i]); }
+      float lim = full ? 1e30f : 1.5f * mh + 8 * viaCost_;
+      for (size_t i = 0; i < tree.size(); i++) if (hv[i] <= lim) push(tree[i].l, tree[i].t, tree[i].c, 0, 0);
+    }
+    int hit = -1;
+    float half = 0.5f * unit_;
+    while (!s.heap.empty()) {
+      std::pop_heap(s.heap.begin(), s.heap.end(), cmp);
+      HeapE e = s.heap.back();
+      s.heap.pop_back();
+      if (e.l < 0) { hit = e.t; break; }
+      int k = e.k;
+      if (e.g > s.g[k]) continue;
+      s.pops++;
+      for (int a = s.apAt[k]; a >= 0; a = tg[a].next) if (!done[tg[a].pin]) {
+        float g = e.g + apCost(*tg[a].a, allowHard);
+        s.heap.push_back({g, g, -1, -1, a, 0});
+        std::push_heap(s.heap.begin(), s.heap.end(), cmp);
+      }
+      const GL& g = G_[e.l];
+      size_t q = g.id(e.t, e.c);
+      uint8_t from = s.from[k];
+      const float fac = facAt(s, e.l, e.t, e.c);
+      auto wire = [&](size_t w, int c2, uint8_t dir) {
+        float len = (float)std::abs(g.C[c2] - g.C[e.c]);
+        int k2;
+        float f2 = fac;
+        if (g.cg[c2] == g.cg[e.c]) k2 = k + (c2 - e.c);
+        else { k2 = loc(s, e.l, e.t, c2); if (k2 < 0) return; f2 = facAt(s, e.l, e.t, c2); }
+        float cost = len * f2;
+        if (H_.w[w]) { if (!allowHard) return; cost += 20.f * (len + half); }
+        if (D_.w[w]) cost += conf_ * (len + half);
+        if (K_.w[w]) cost += hist_ * K_.w[w] * (len + half) * 0.5f;
+        if (R_.w[w]) cost += resv_ * R_.w[w];
+        pushAt(k2, e.l, e.t, c2, e.g + cost, dir);
+      };
+      if (e.c + 1 < g.nc && from != 2) wire(q, e.c + 1, 1);
+      if (e.c > 0 && from != 1) wire(q - 1, e.c - 1, 2);
+      auto jog = [&](size_t j, int t2, uint8_t dir) {
+        float len = (float)std::abs(g.T[t2] - g.T[e.t]);
+        float cost = len * kJog * fac;
+        if (H_.j[j]) { if (!allowHard) return; cost += 20.f * (len + half); }
+        if (D_.j[j]) cost += conf_ * (len + half) * std::min<int>(D_.j[j], 3);
+        if (R_.j[j]) cost += resv_ * R_.j[j];
+        int n = std::max(K_.v[q], K_.v[g.id(t2, e.c)]);
+        if (n) cost += hist_ * n * (len + half) * 0.5f;
+        push(e.l, t2, e.c, e.g + cost, dir);
+      };
+      if (e.l <= jogMax_) {
+        if (e.t + 1 < g.nt && from != 6) jog(q, e.t + 1, 5);
+        if (e.t > 0 && from != 5) jog(q - g.nc, e.t - 1, 6);
+      }
+      auto via = [&](size_t v, int l2, int t2, int c2, uint8_t dir) {
+        float cost = viaCost_;
+        // The path may have come through the same cut layer a short distance ago.
+        int near = cutPitch_[std::min(e.l, l2)];
+        Point here = g.at(e.t, e.c);
+        Node z{e.l, e.t, e.c};
+        for (uint8_t f = from; f == 1 || f == 2 || f == 5 || f == 6;) {
+          if (f == 1) z.c--; else if (f == 2) z.c++; else if (f == 5) z.t--; else z.t++;
+          Point p = g.at(z.t, z.c);
+          if (std::abs(p.x - here.x) >= near || std::abs(p.y - here.y) >= near) break;
+          f = s.from[loc(s, z.l, z.t, z.c)];
+          if (f == (dir == 3 ? 4 : 3)) { cost += 6.f * conf_ * unit_; break; }
+        }
+        if (H_.v[v]) { if (!allowHard) return; cost += 50.f * unit_; }
+        if (D_.v[v]) cost += conf_ * 1.5f * unit_ * std::min<int>(D_.v[v], 4);
+        if (K_.v[v]) cost += hist_ * K_.v[v] * unit_;
+        if (R_.v[v]) cost += resv_ * R_.v[v];
+        push(l2, t2, c2, e.g + cost, dir);
+      };
+      if (e.l < hi_ && g.up[e.c] >= 0 && g.t2up[e.t] >= 0 && from != 4) via(G_[e.l + 1].id(g.up[e.c], g.t2up[e.t]), e.l + 1, g.up[e.c], g.t2up[e.t], 3);
+      if (e.l > lo_ && g.dn[e.c] >= 0 && g.t2dn[e.t] >= 0 && from != 3) via(q, e.l - 1, g.dn[e.c], g.t2dn[e.t], 4);
+    }
+    if (hit < 0) {
+      if (!first && !full) { full = true; continue; }
+      ok = false;
+      break;
+    }
+    full = false;
+    const Ap& a = *tg[hit].a;
+    std::vector<Node> path;
+    Node x{a.l, a.t, a.c};
+    for (;;) {
+      path.push_back(x);
+      uint8_t f = s.from[loc(s, x.l, x.t, x.c)];
+      if (f == 0) break;
+      const GL& g = G_[x.l];
+      if (f == 1) x.c--;
+      else if (f == 2) x.c++;
+      else if (f == 5) x.t--;
+      else if (f == 6) x.t++;
+      else if (f == 3) x = Node{x.l - 1, g.dn[x.c], g.t2dn[x.t]};
+      else x = Node{x.l + 1, g.up[x.c], g.t2up[x.t]};
+    }
+    if (first) {
+      // The cheapest access point at the node where the path left the first pin.
+      const Ap* b = nullptr;
+      for (auto& q : aps_[pins[0]]) if (q.l == x.l && q.t == x.t && q.c == x.c && (!b || apCost(q, allowHard) < apCost(*b, allowHard))) b = &q;
+      used.push_back(*b);
+      if (b->via >= 0) ownCuts.emplace_back(T_.layers[T_.vias[b->via].bot].level, T_.vias[b->via].cutBox.shift(b->p.x, b->p.y));
+    }
+    used.push_back(a);
+    size_t oc = first ? 0 : ownCuts.size();
+    if (a.via >= 0) ownCuts.emplace_back(T_.layers[T_.vias[a.via].bot].level, T_.vias[a.via].cutBox.shift(a.p.x, a.p.y));
+    for (size_t i = 0; i + 1 < path.size(); i++) if (path[i].l != path[i + 1].l) {
+      int l = std::min(path[i].l, path[i + 1].l);
+      Point p = G_[path[i].l].at(path[i].t, path[i].c);
+      ownCuts.emplace_back(l, T_.vias[dv_[l]].cutBox.shift(p.x, p.y));
+    }
+    for (size_t i = oc; i < ownCuts.size(); i++) stampCut(ownCuts[i].first, ownCuts[i].second, false, kOwnCut);
+    // The last node is already part of the tree unless this is the first path.
+    for (size_t i = 0; i < path.size() - (first ? 0 : 1); i++) {
+      tree.push_back(path[i]);
+      Point p = G_[path[i].l].at(path[i].t, path[i].c);
+      for (size_t k = 1; k < pins.size(); k++) if (!done[k]) dist[k] = std::min(dist[k], manhattan(p, tbox[k].center()));
+    }
+    paths.push_back(std::move(path));
+    done[tg[hit].pin] = 1;
+    left--;
+  }
+  for (auto& c : ownCuts) stampCut(c.first, c.second, false, -kOwnCut);
+  for (int k : marked) s.apAt[k] = -1;
+  if (!ok && !allowHard) return false;
+  finishNet(n, paths, used);
+  N.routed = ok;
+  return ok;
+}
+
+void DRouter::finishNet(int n, const std::vector<std::vector<Node>>& paths, const std::vector<Ap>& used) {
+  Net& N = db_.nets[n];
+  N.wires.clear();
+  N.vias.clear();
+  N.patches.clear();
+  std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> runs;  // (level, track) -> coordinate intervals
+  std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> jogs;  // (level, crossing) -> track intervals
+  std::set<std::array<int, 3>> vias;
+  for (auto& p : paths)
+    for (size_t i = 0; i + 1 < p.size(); i++) {
+      const Node &a = p[i], &b = p[i + 1];
+      if (a.l == b.l && a.t != b.t) jogs[{a.l, a.c}].emplace_back(std::min(a.t, b.t), std::max(a.t, b.t));
+      else if (a.l == b.l) runs[{a.l, a.t}].emplace_back(std::min(G_[a.l].C[a.c], G_[a.l].C[b.c]), std::max(G_[a.l].C[a.c], G_[a.l].C[b.c]));
+      else { Point q = G_[a.l].at(a.t, a.c); int l = std::min(a.l, b.l); if (vias.insert({l, q.x, q.y}).second) N.vias.push_back({dv_[l], q}); }
+    }
+  for (auto& a : used) {
+    if (a.via >= 0) N.vias.push_back({a.via, a.p});
+    const GL& g = G_[a.l];
+    int al = g.H ? a.p.x : a.p.y;
+    if (al != g.C[a.c]) runs[{a.l, a.t}].emplace_back(std::min(al, g.C[a.c]), std::max(al, g.C[a.c]));
+  }
+  for (auto& kv : runs) {
+    auto& v = kv.second;
+    std::sort(v.begin(), v.end());
+    const GL& g = G_[kv.first.first];
+    int t = g.T[kv.first.second];
+    for (size_t i = 0; i < v.size();) {
+      int a = v[i].first, b = v[i].second;
+      size_t j = i + 1;
+      while (j < v.size() && v[j].first <= b) { b = std::max(b, v[j].second); j++; }
+      Wire w;
+      w.layer = g.layer;
+      w.width = g.w;
+      w.a = g.H ? Point(a, t) : Point(t, a);
+      w.b = g.H ? Point(b, t) : Point(t, b);
+      N.wires.push_back(w);
+      i = j;
+    }
+  }
+  for (auto& kv : jogs) {
+    auto& v = kv.second;
+    std::sort(v.begin(), v.end());
+    const GL& g = G_[kv.first.first];
+    for (size_t i = 0; i < v.size();) {
+      int a = v[i].first, b = v[i].second;
+      size_t j = i + 1;
+      while (j < v.size() && v[j].first <= b) { b = std::max(b, v[j].second); j++; }
+      Wire w;
+      w.layer = g.layer;
+      w.width = g.w;
+      w.a = g.at(a, kv.first.second);
+      w.b = g.at(b, kv.first.second);
+      N.wires.push_back(w);
+      i = j;
+    }
+  }
+  fillNotches(n);
+  fixArea(n);
+}
+
+int DRouter::conflictsOf(int l, const Rect& r) const {
+  const GL& g = G_[l];
+  int plo = g.H ? r.ly : r.lx, phi = g.H ? r.hy : r.hx, alo = g.H ? r.lx : r.ly, ahi = g.H ? r.hx : r.hy;
+  int t = (int)(std::lower_bound(g.T.begin(), g.T.end(), (plo + phi) / 2) - g.T.begin());
+  if (t >= g.nt || (t > 0 && (plo + phi) / 2 - g.T[t - 1] < g.T[t] - (plo + phi) / 2)) t--;
+  int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), alo + g.hw) - g.C.begin()) - 1, c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), ahi - g.hw) - g.C.begin());
+  int s = 0;
+  if (c0 < 0 || c1 >= g.nc) s += 1000;
+  c0 = std::max(0, c0);
+  c1 = std::min(g.nc - 1, c1);
+  size_t q = g.id(t, 0);
+  for (int c = c0; c < c1; c++) s += 100 * H_.w[q + c] + D_.w[q + c];
+  return s;
+}
+
+// Extends metal that is smaller than the minimum area along its track.
+void DRouter::fixArea(int n) {
+  Net& N = db_.nets[n];
+  std::vector<std::vector<Rect>> sh(hi_ + 1);
+  for (auto& w : N.wires) sh[T_.layers[w.layer].level].push_back(w.rect());
+  for (auto& p : N.patches) sh[T_.layers[p.layer].level].push_back(p.r);
+  for (auto& v : N.vias) {
+    const ViaDef& D = T_.vias[v.via];
+    int l = T_.layers[D.bot].level;
+    if (l >= lo_) sh[l].push_back(D.botBox.shift(v.p.x, v.p.y));
+    if (l + 1 <= hi_) sh[l + 1].push_back(D.topBox.shift(v.p.x, v.p.y));
+  }
+  std::vector<LShape> ps;
+  for (int l = lo_; l <= hi_; l++) {
+    int64_t need = T_.rl(l).minArea;
+    auto& v = sh[l];
+    if (need <= 0 || v.empty()) continue;
+    std::vector<int> uf(v.size());
+    for (size_t i = 0; i < v.size(); i++) uf[i] = (int)i;
+    auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
+    for (size_t i = 0; i < v.size(); i++) for (size_t j = i + 1; j < v.size(); j++) if (v[i].touches(v[j])) uf[find((int)i)] = find((int)j);
+    const size_t m = uf.size();
+    for (size_t i = 0; i < m; i++) {
+      if (find((int)i) != (int)i) continue;
+      std::vector<Rect> rs;
+      Rect box = Rect::empty();
+      for (size_t j = 0; j < m; j++) if (find((int)j) == (int)i) { rs.push_back(v[j]); box.merge(v[j]); }
+      int64_t area = unionArea(rs);
+      if (area >= need) continue;
+      // Pins on the same layer add their own area.
+      if (ps.empty()) for (int p : N.pins) db_.pinShapes(p, ps);
+      bool onPin = false;
+      for (auto& q : ps) if (q.layer == T_.routing[l] && q.r.touches(box) && q.r.area() + area >= need) onPin = true;
+      if (onPin) continue;
+      const GL& g = G_[l];
+      int grid = std::max(1, T_.mfgGrid);
+      int64_t miss = need - area;
+      int ext = (int)((miss + g.w - 1) / g.w);
+      ext = (ext + grid - 1) / grid * grid;
+      // The patch continues the track of the largest piece.
+      Rect big = rs[0];
+      for (auto& r : rs) if (r.area() > big.area()) big = r;
+      int mid = g.H ? (big.ly + big.hy) / 2 : (big.lx + big.hx) / 2;
+      int a = g.H ? box.lx : box.ly, b = g.H ? box.hx : box.hy;
+      Rect best;
+      int bs = INT32_MAX;
+      for (int k = 0; k <= 4; k++) {
+        static const int order[] = {0, 4, 2, 1, 3};
+        int left = (int)((int64_t)ext * order[k] / 4) / grid * grid, right = ext - left;
+        Rect r = g.H ? Rect(a - left, mid - g.hw, b + right, mid + g.hw) : Rect(mid - g.hw, a - left, mid + g.hw, b + right);
+        int c = db_.die.contains(r) ? conflictsOf(l, r) : 100000;
+        if (c < bs) { bs = c; best = r; }
+        if (c == 0) break;
+      }
+      N.patches.push_back({T_.routing[l], best});
+      v.push_back(best);
+    }
+  }
+}
+
+// Closes slots between shapes of the same net that are narrower than the spacing rule.
+void DRouter::fillNotches(int n) {
+  Net& N = db_.nets[n];
+  std::vector<std::vector<Rect>> sh(hi_ + 1);
+  for (auto& w : N.wires) sh[T_.layers[w.layer].level].push_back(w.rect());
+  for (auto& v : N.vias) {
+    const ViaDef& D = T_.vias[v.via];
+    int l = T_.layers[D.bot].level;
+    if (l >= lo_) sh[l].push_back(D.botBox.shift(v.p.x, v.p.y));
+    if (l + 1 <= hi_) sh[l + 1].push_back(D.topBox.shift(v.p.x, v.p.y));
+  }
+  for (int l = lo_; l <= hi_; l++) {
+    auto& v = sh[l];
+    int sp = G_[l].sp, w = G_[l].w;
+    std::sort(v.begin(), v.end());
+    size_t m = v.size();
+    for (size_t i = 0; i < m; i++)
+      for (size_t j = i + 1; j < m && v[j].lx < v[i].hx + sp; j++) {
+        const Rect a = v[i], b = v[j];
+        int dx = gapX(a, b), dy = gapY(a, b);
+        if ((dx == 0 && dy == 0) || (int64_t)dx * dx + (int64_t)dy * dy >= (int64_t)sp * sp) continue;
+        Rect g;
+        if (dy == 0) g = Rect(std::min(a.hx, b.hx), std::max(a.ly, b.ly), std::max(a.lx, b.lx), std::min(a.hy, b.hy));
+        else if (dx == 0) g = Rect(std::max(a.lx, b.lx), std::min(a.hy, b.hy), std::min(a.hx, b.hx), std::max(a.ly, b.ly));
+        else {
+          // Corner to corner: a block that overlaps both.
+          const Rect &L = a.lx < b.lx ? a : b, &R = a.lx < b.lx ? b : a;
+          g.lx = L.hx - w; g.hx = R.lx + w;
+          if (L.hy <= R.ly) { g.ly = L.hy - w; g.hy = R.ly + w; } else { g.ly = R.hy - w; g.hy = L.ly + w; }
+        }
+        std::vector<Rect> c;
+        for (size_t k = 0; k < v.size(); k++) if (v[k].touches(g)) c.push_back(v[k].intersect(g));
+        if (g.area() > 0 && unionArea(c) == g.area()) continue;
+        if (dx == 0 || dy == 0) {
+          // A very thin overlap would leave a sliver.
+          if (dy == 0 && g.h() < w) { g.ly = std::max(std::min(a.ly, b.ly), g.ly - (w - g.h())); g.hy = std::max(g.hy, g.ly + w); }
+          if (dx == 0 && g.w() < w) { g.lx = std::max(std::min(a.lx, b.lx), g.lx - (w - g.w())); g.hx = std::max(g.hx, g.lx + w); }
+        }
+        N.patches.push_back({T_.routing[l], g});
+        v.push_back(g);
+      }
+  }
+}
+
+void DRouter::addHistory(const DrcViolation& v) {
+  const Layer& L = T_.layers[v.layer];
+  auto bump = [](uint8_t& x) { if (x < 250) x++; };
+  auto range = [](const std::vector<int>& a, int lo, int hi, int& i0, int& i1) {
+    i0 = (int)(std::lower_bound(a.begin(), a.end(), lo) - a.begin());
+    i1 = (int)(std::upper_bound(a.begin(), a.end(), hi) - a.begin());
+  };
+  auto vias = [&](int ul, const Rect& r) {
+    if (ul < lo_ || ul > hi_) return;
+    const GL& g = G_[ul];
+    int t0, t1, c0, c1;
+    range(g.T, g.H ? r.ly : r.lx, g.H ? r.hy : r.hx, t0, t1);
+    range(g.C, g.H ? r.lx : r.ly, g.H ? r.hx : r.hy, c0, c1);
+    for (int t = t0; t < t1; t++) for (int c = c0; c < c1; c++) bump(K_.v[g.id(t, c)]);
+  };
+  if (L.isRouting()) {
+    int l = L.level;
+    if (l >= lo_ && l <= hi_) {
+      const GL& g = G_[l];
+      Rect r = v.r.bloat(g.hw + g.sp / 2);
+      int t0, t1, c0, c1;
+      range(g.T, g.H ? r.ly : r.lx, g.H ? r.hy : r.hx, t0, t1);
+      range(g.C, g.H ? r.lx : r.ly, g.H ? r.hx : r.hy, c0, c1);
+      c0 = std::max(0, c0 - 1);
+      c1 = std::min(g.nc - 1, c1);
+      for (int t = t0; t < t1; t++) for (int c = c0; c < c1; c++) bump(K_.w[g.id(t, c)]);
+    }
+    int m = L.width + L.spacing;
+    vias(l, v.r.bloat(m));
+    vias(l + 1, v.r.bloat(m));
+  } else if (L.isCut()) vias(L.level + 1, v.r.bloat(L.width));
+}
+
+void DRouter::routeBatch(const std::vector<int>& nets, int grow, std::vector<Scratch>& scr) {
+  // Nets with disjoint windows run at the same time. A net waits for every earlier net it overlaps.
+  std::vector<int> tb((size_t)ntx_ * nty_, 0);
+  std::vector<std::vector<int>> lv;
+  for (int n : nets) {
+    Rect w = netWindow(n, grow + 4);
+    int b = 0;
+    for (int y = w.ly; y <= w.hy; y++) for (int x = w.lx; x <= w.hx; x++) b = std::max(b, tb[(size_t)y * ntx_ + x]);
+    for (int y = w.ly; y <= w.hy; y++) for (int x = w.lx; x <= w.hx; x++) tb[(size_t)y * ntx_ + x] = b + 1;
+    if ((int)lv.size() <= b) lv.resize(b + 1);
+    lv[b].push_back(n);
+  }
+  auto rip = [&](int n) {
+    stampNet(n, -1);
+    db_.nets[n].wires.clear();
+    db_.nets[n].vias.clear();
+    db_.nets[n].patches.clear();
+  };
+  static bool ripAll = tune("RIPALL", 0) > 0;
+  if (ripAll) for (int n : nets) rip(n);
+  for (auto& v : lv)
+    parallelDynamic((int)v.size(), [&](int i, int th) {
+      int n = v[i];
+      if (!ripAll) rip(n);
+      stampPins(n, -1);
+      reserve(n, -1);
+      bool ok = routeNet(n, scr[th], grow, false) || routeNet(n, scr[th], grow + 1, false) || routeNet(n, scr[th], grow + 3, false);
+      if (!ok) { routeNet(n, scr[th], grow + 4, true); fails_[n]++; }
+      reserve(n, 1);
+      stampPins(n, 1);
+      stampNet(n, 1);
+    });
+}
+
+DrtResult DRouter::run() {
+  Timer tm;
+  DrtResult res;
+  makeGrid();
+  chooseVias();
+  size_t nn = db_.nets.size();
+  want_.assign(nn, 0);
+  fails_.assign(nn, 0);
+  std::vector<int> list;
+  auto routable = [&](int n) { const Net& N = db_.nets[n]; return !N.dead && !isPG(N.use) && !N.special && N.pins.size() >= 2; };
+  if (opt_.nets.empty()) {
+    for (size_t n = 0; n < nn; n++) if (routable((int)n)) { want_[n] = 1; list.push_back((int)n); db_.nets[n].wires.clear(); db_.nets[n].vias.clear(); db_.nets[n].patches.clear(); db_.nets[n].routed = false; }
+  } else for (int n : opt_.nets) if (routable(n) && !want_[n]) { want_[n] = 1; list.push_back(n); }
+  int noGuide = 0;
+  for (int n : list) if (db_.nets[n].guides.empty()) noGuide++;
+  if (noGuide) fail("DRT", 6, "%d nets have no global route, run global_route first", noGuide);
+  collectFixed(db_, fixed_);
+  for (size_t li = 0; li < T_.layers.size(); li++) {
+    const Layer& L = T_.layers[li];
+    if (L.isRouting() && L.level >= lo_) for (auto& q : fixed_.s[li]) stamp(L.level, q.r, true, 1);
+    if (L.isCut()) for (auto& q : fixed_.s[li]) stampCut(L.level, q.r, true, 1);
+  }
+  if (!opt_.nets.empty()) for (size_t n = 0; n < nn; n++) if (!db_.nets[n].dead) stampNet((int)n, 1);
+  makeAccess();
+  resv_ = (float)tune("RESV", 0.3) * viaCost_;
+  for (int n : list) reserve(n, 1);
+  if (opt_.verbose) info("DRT", 7, "routing %d nets with %d threads", (int)list.size(), threadCount());
+  std::vector<Scratch> scr(threadCount() + 1);
+  std::sort(list.begin(), list.end(), [&](int a, int b) { int64_t x = db_.hpwl(a), y = db_.hpwl(b); return x != y ? x < y : a < b; });
+  std::vector<int> cur = list;
+  std::vector<DrcViolation> vio;
+  int best = INT32_MAX, stall = 0;
+  bool alt = tune("ALT", 0) > 0;
+  for (int it = 0; it < std::max(1, opt_.iterations); it++) {
+    conf_ = it == 0 ? tune("CONF0", 8) : std::min(64.f, (float)tune("CONF1", 16) * std::pow((float)tune("CONFG", 1), (float)it));
+    hist_ = it == 0 ? 0.f : tune("HIST", 8);
+    Timer t1;
+    routeBatch(cur, it < (int)tune("G0", 0) ? 0 : it < (int)tune("G1", 0) ? 1 : it < (int)tune("G2", 0) ? 2 : (int)tune("GMAX", 3), scr);
+    double tr = t1.sec();
+    LayerShapes rs;
+    collectRoutes(db_, rs);
+    // Every net with a violation was rerouted, so only pairs with a rerouted net can be bad.
+    vio.clear();
+    if (it == 0) checkDrc(db_, fixed_, rs, vio);
+    else { std::vector<char> sel(nn, 0); for (int n : cur) sel[n] = 1; checkDrc(db_, fixed_, rs, vio, &sel); }
+    int fl = 0;
+    for (int n : list) fl += !db_.nets[n].routed;
+    if (opt_.verbose) {
+      int k[6] = {0};
+      for (auto& v : vio) k[v.kind]++;
+      int64_t pops = 0;
+      for (auto& s : scr) { pops += s.pops; s.pops = 0; }
+      out("  iteration %2d: %6d nets, %6d violations (short %d, spacing %d, cut %d, notch %d, area %d), %d unrouted, %.1fs (check %.1fs, %.1f M nodes)", it, (int)cur.size(), (int)vio.size(), k[0], k[1], k[3], k[2], k[4] + k[5], fl, tm.sec(), t1.sec() - tr, pops * 1e-6);
+    }
+    res.iterations = it + 1;
+    if (vio.empty() && fl == 0) break;
+    if ((int)vio.size() < best) { best = (int)vio.size(); stall = 0; } else if (++stall > 12) break;
+    if (it + 1 == opt_.iterations) break;
+    for (auto& v : vio) addHistory(v);
+    std::set<int> pick;
+    for (auto& v : vio) {
+      if (v.a >= 0 && want_[v.a]) pick.insert(v.a);
+      if (v.b >= 0 && want_[v.b]) pick.insert(v.b);
+    }
+    for (int n : list) if (!db_.nets[n].routed && !aps_.empty()) pick.insert(n);
+    cur.assign(pick.begin(), pick.end());
+    std::sort(cur.begin(), cur.end(), [&](int a, int b) { int64_t x = db_.hpwl(a), y = db_.hpwl(b); if (it % 2 && alt) std::swap(x, y); return x != y ? x < y : a < b; });
+  }
+  res.violations = (int)vio.size();
+  std::vector<int> open;
+  res.open = checkConnectivity(db_, &open, opt_.verbose);
+  for (auto& N : db_.nets) if (!N.dead) { for (auto& w : N.wires) res.wireUm += db_.toUm(manhattan(w.a, w.b)); res.vias += (int64_t)N.vias.size(); }
+  res.seconds = tm.sec();
+  db_.routeRev++;
+  return res;
+}
+
+}  // namespace
+
+DrtResult detailedRoute(Db& db, const DrtOptions& o) {
+  DRouter r(db, o);
+  DrtResult res = r.run();
+  info("DRT", 10, "detailed route: %d violations, %d open nets, wire length %.1f um, %lld vias, %.1fs", res.violations, res.open, res.wireUm, (long long)res.vias, res.seconds);
+  metric("drt_violations", res.violations);
+  metric("drt_open_nets", res.open);
+  metric("drt_wirelength_um", res.wireUm);
+  metric("drt_vias", (double)res.vias);
+  return res;
+}
+
+std::vector<DrcViolation> checkRoutes(const Db& db) {
+  LayerShapes f, r;
+  collectFixed(db, f);
+  collectRoutes(db, r);
+  std::vector<DrcViolation> v;
+  checkDrc(db, f, r, v);
+  return v;
+}
+
+void writeDrcReport(const Db& db, const std::vector<DrcViolation>& v, const std::string& file) {
+  FILE* f = fopen(file.c_str(), "w");
+  if (!f) fail("DRT", 11, "cannot write %s", file.c_str());
+  auto nm = [&](int n) { return n < 0 ? std::string("obstruction") : db.nets[n].name; };
+  for (auto& x : v) {
+    fprintf(f, "violation type: %s\n  srcs: net:%s net:%s\n  bbox = (%.4f, %.4f) - (%.4f, %.4f) on Layer %s\n", drcKindName(x.kind), nm(x.a).c_str(), nm(x.b).c_str(), db.toUm(x.r.lx), db.toUm(x.r.ly), db.toUm(x.r.hx), db.toUm(x.r.hy), db.tech.layers[x.layer].name.c_str());
+  }
+  fclose(f);
+}
+
+}  // namespace hue
