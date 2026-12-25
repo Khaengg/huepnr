@@ -77,6 +77,7 @@ class Resizer {
   void commit() { log_.clear(); }
   bool areaLeft(const RszOptions& o, double extra);
   double usedArea_ = 0;
+  double minDelay_ = 0;  // of the fastest hold buffer
 
   // --- buffering
   struct Opt { float cap, eff, req, area, wire; int fan; int buf, node, a, b; };

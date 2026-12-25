@@ -342,6 +342,8 @@ int Resizer::repairHold(const RszOptions& o) {
     if (o.verbose) info("RSZ", 13, "repair_timing -hold: worst slack %.4f, nothing to do", w0 / sta_.timeUnit);
     return 0;
   }
+  minDelay_ = kUnset;
+  for (auto& b : holdBufs_) minDelay_ = std::min(minDelay_, sta_.cellDelay(*b.lc, b.lc->bufOut, slewTyp_, 2 * b.cin));
   int cells = db_.liveInsts(), maxBuf = (int)(cells * o.maxBufferPercent / 100) + 10;
   double a0 = usedArea_;
   int blocked = 0;
@@ -349,28 +351,50 @@ int Resizer::repairHold(const RszOptions& o) {
     sta_.updateRequired();
     std::vector<int> ends = sta_.violatingEndpoints(MIN, o.holdMargin);
     if (ends.empty()) break;
-    // Endpoints on one net share a buffer.
-    std::map<int, std::vector<int>> byNet;
-    for (int p : ends) if (db_.pins[p].net >= 0) byNet[db_.pins[p].net].push_back(p);
-    int made = 0;
+    // Loads that get a buffer, grouped by net. Usually that is the endpoint. When a slow path ends
+    // there too, the place is searched along the fast path, where the slow one does not pass.
+    struct Need { double need = 0; std::vector<int> pins; };
+    std::map<int, Need> byNet;
+    auto roomOf = [&](int p) { return o.allowSetupViolations ? kUnset : (double)sta_.pinSlack(p, MAX) - o.setupMargin; };
+    const double least = 0.5 * minDelay_;
     blocked = 0;
+    std::set<int> taken;
+    for (int e : ends) {
+      double need = o.holdMargin - sta_.endSlack(e, MIN);
+      int at = -1;
+      if (roomOf(e) > std::max(least, std::min(need, 2 * minDelay_))) at = e;
+      else {
+        TimingPath P;
+        if (sta_.worstPathTo(e, MIN, P))
+          for (size_t k = P.points.size(); k-- > 0;) {
+            int p = P.points[k].pin;
+            if (P.points[k].isClk) break;
+            if (db_.isDriver(p) || p == e || db_.pins[p].inst < 0) continue;
+            if (roomOf(p) > std::max(least, std::min(need, 2 * minDelay_))) { at = p; break; }
+          }
+      }
+      if (at < 0 || db_.pins[at].net < 0) { blocked++; continue; }
+      if (!taken.insert(at).second) continue;
+      Need& N = byNet[db_.pins[at].net];
+      N.need = std::max(N.need, need);
+      N.pins.push_back(at);
+    }
+    int made = 0;
     for (auto& kv : byNet) {
       int n = kv.first;
       if (db_.nets[n].dontTouch || st_.buffers >= maxBuf) continue;
-      double need = 0, room = kUnset, cl = 0;
-      for (int p : kv.second) {
-        need = std::max(need, o.holdMargin - sta_.endSlack(p, MIN));
-        room = std::min(room, (double)sta_.pinSlack(p, MAX) - o.setupMargin);
+      double need = kv.second.need, room = kUnset, cl = 0;
+      const std::vector<int>& pins = kv.second.pins;
+      for (int p : pins) {
+        room = std::min(room, roomOf(p));
         cl += std::max(sta_.pinCap(p, 0), sta_.pinCap(p, 1));
       }
-      if (o.allowSetupViolations) room = kUnset;
-      double slew = sta_.pinSlew(kv.second[0], MIN);
+      double slew = sta_.pinSlew(pins[0], MIN);
       const Buf* pick = nullptr;
       double pd = 0;
       for (auto& b : holdBufs_) {
-        double s;
         // The fast edge counts for hold, the slow one for setup.
-        double dmax = sta_.cellDelay(*b.lc, b.lc->bufOut, slew, cl, &s), dmin = kUnset;
+        double s, dmax = sta_.cellDelay(*b.lc, b.lc->bufOut, slew, cl, &s), dmin = kUnset;
         for (int ai : b.lc->arcsTo[b.lc->bufOut]) for (int rf = 0; rf < 2; rf++) { double x, y; if (b.lc->arcs[ai].delay[rf].empty()) continue; sta_.gateDelay(*b.lc, b.lc->arcs[ai], rf, slew, cl, x, y); dmin = std::min(dmin, x); }
         if (dmax > room) continue;
         // Enough delay with the least area; otherwise the most delay per area.
@@ -378,12 +402,12 @@ int Resizer::repairHold(const RszOptions& o) {
         bool better = !pick || (enough && !had) || (enough && had && b.area < pick->area) || (!enough && !had && dmin / b.area > pd / pick->area);
         if (better) { pick = &b; pd = dmin; }
       }
-      if (!pick) { blocked += (int)kv.second.size(); continue; }
+      if (!pick) { blocked += (int)pins.size(); continue; }
       if (!areaLeft(o, pick->area)) continue;
       Rect box = Rect::empty();
-      for (int p : kv.second) if (db_.pinPlaced(p)) box.merge(db_.pinLoc(p));
+      for (int p : pins) if (db_.pinPlaced(p)) box.merge(db_.pinLoc(p));
       if (box.isEmpty()) continue;
-      insertBuffer(n, kv.second, pick->macro, box.center(), "hold");
+      insertBuffer(n, pins, pick->macro, box.center(), "hold");
       made++;
       st_.buffers++;
     }
