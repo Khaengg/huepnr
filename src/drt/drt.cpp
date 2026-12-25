@@ -78,6 +78,21 @@ class SearchQueue {
     inv_ = 1.f / width;
     now_ = -1;
   }
+  // Changes the order: f(entry) is the new estimate of every waiting entry.
+  template <class F> void rekey(F&& f) {
+    std::vector<int> all(far_);
+    for (size_t w = 0; w < bits_.size(); w++) for (uint64_t m = bits_[w]; m; m &= m - 1) {
+      int& h = head_[w * 64 + __builtin_ctzll(m)];
+      for (int i = h; i >= 0; i = pool_[i].next) all.push_back(i);
+      h = -1;
+    }
+    std::fill(bits_.begin(), bits_.end(), 0);
+    far_.clear();
+    int64_t lo = INT64_MAX;
+    for (int i : all) { pool_[i].f = f(pool_[i]); lo = std::min(lo, bucket(pool_[i].f)); }
+    now_ = all.empty() ? -1 : lo;
+    for (int i : all) put(i);
+  }
   void push(float f, float g, int k, int l, int t, int c) {
     pool_.push_back({f, g, k, l, t, c, -1});
     put((int)pool_.size() - 1);
@@ -212,6 +227,8 @@ class DRouter {
   int apMetal(const Ap& a, Rect r[3]) const;
   bool fixedClash(int layer, const Rect& r, int net) const;
   void netRegion(int net, int grow, Scratch& s, Rect& box) const;
+  std::vector<std::vector<int>> at_;   // nets with routed metal, per level and tile
+  void addCells(int level, const Rect& r, std::vector<int>& cells) const;
   void netCells(int net, std::vector<int>& cells) const;
   void netShapes(int net, std::vector<std::pair<int, Rect>>& s, Rect& box) const;
   bool shapesClash(const std::vector<std::pair<int, Rect>>& a, const std::vector<std::pair<int, Rect>>& b, const Rect& boxB) const;
@@ -233,9 +250,9 @@ class DRouter {
   float apCost(const Scratch& s, const Ap& a) const;
   void finishNet(int net, const std::vector<std::vector<Node>>& paths, const std::vector<Ap>& used);
   void repairNet(int net);
-  template <class F> void fixArea(int level, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const;
+  template <class F> void fixArea(int net, int level, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const;
   template <class F> void fillNotches(int level, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const;
-  int conflictsOf(int level, const Rect& r) const;
+  int conflictsOf(int net, int level, const Rect& r) const;
   void routeBatch(const std::vector<int>& nets, int grow, std::vector<Scratch>& scr);
   void addHistory(const DrcViolation& v);
 };
@@ -309,6 +326,7 @@ void DRouter::makeGrid() {
   }
   jogMax_ = std::min(hi_, lo_ + 2);
   C_.assign(base, Counters{});
+  at_.assign((size_t)(hi_ + 1) * ntx_ * nty_, {});
   unit_ = p2;
   viaCost_ = 4.f * p2;
   if (opt_.verbose) info("DRT", 2, "routing levels %s to %s, %.1f M grid nodes", T_.rl(lo_).name.c_str(), T_.rl(hi_).name.c_str(), base * 1e-6);
@@ -445,6 +463,19 @@ void DRouter::stampNet(int n, int d) {
     stamp(l, D.botBox.shift(v.p.x, v.p.y), false, d);
     stamp(l + 1, D.topBox.shift(v.p.x, v.p.y), false, d);
     for (auto& c : D.cutR) stampCut(l, c.shift(v.p.x, v.p.y), false, d);
+  }
+  std::vector<std::pair<int, Rect>> s;
+  std::vector<int> cells;
+  Rect box;
+  netShapes(n, s, box);
+  for (auto& q : s) if (T_.layers[q.first].isRouting()) addCells(T_.layers[q.first].level, q.second, cells);
+  std::sort(cells.begin(), cells.end());
+  cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+  for (int k : cells) {
+    auto& v = at_[k];
+    if (d > 0) { v.push_back(n); continue; }
+    auto i = std::find(v.begin(), v.end(), n);
+    if (i != v.end()) { *i = v.back(); v.pop_back(); }
   }
 }
 
@@ -809,7 +840,9 @@ bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
       int64_t bd = INT64_MAX;
       for (size_t i = 1; i < pins.size(); i++) if (!done[i]) { int64_t d = manhattan(db_.pinLoc(pins[0]), db_.pinLoc(pins[i])); if (d < bd) { bd = d; aim = (int)i; } }
     } else for (size_t i = 1; i < pins.size(); i++) if (!done[i] && (aim < 0 || dist[i] < dist[aim])) aim = (int)i;
-    const std::array<int, 6> b = {tbox[aim].lx, tbox[aim].ly, tbox[aim].hx, tbox[aim].hy, tlo[aim], thi[aim]};
+    std::array<int, 6> b;
+    auto aimAt = [&](int i) { aim = i; b = {tbox[i].lx, tbox[i].ly, tbox[i].hx, tbox[i].hy, tlo[i], thi[i]}; };
+    aimAt(aim);
     auto h = [&](int l, const Point& p) {
       int dx = std::max({0, b[0] - p.x, p.x - b[2]}), dy = std::max({0, b[1] - p.y, p.y - b[3]});
       int v = l < b[4] ? b[4] - l : l > b[5] ? l - b[5] : 0;
@@ -837,11 +870,21 @@ bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
       float lim = full ? 1e30f : 1.5f * mh + 8 * viaCost_;
       for (size_t i = 0; i < tree.size(); i++) if (hv[i] <= lim) push(tree[i].l, tree[i].t, tree[i].c, 0, 0);
     }
-    int hit = -1;
+    int hit = -1, turns = 0;
     float half = 0.5f * unit_;
     SearchQueue::Entry e;
     while (s.queue.pop(e)) {
-      if (e.l < 0) { hit = e.t; break; }
+      if (e.l < 0) {
+        hit = e.t;
+        if (tg[hit].pin == aim || turns == 2) break;
+        // Another pin is closer than the one aimed at. Aim there, as this may not be its best entry.
+        turns++;
+        aimAt(tg[hit].pin);
+        s.queue.push(e.g, e.g, -1, -1, hit, 0);
+        s.queue.rekey([&](const SearchQueue::Entry& q) { return q.l < 0 ? q.g : q.g + h(q.l, G_[q.l].at(q.t, q.c)); });
+        hit = -1;
+        continue;
+      }
       int k = e.k;
       if (e.g > s.g[k]) continue;
       s.pops++;
@@ -1034,18 +1077,32 @@ void DRouter::finishNet(int n, const std::vector<std::vector<Node>>& paths, cons
   repairNet(n);
 }
 
-int DRouter::conflictsOf(int l, const Rect& r) const {
+// Conflicts of a patch with other nets. The counters answer most calls; they know only whole pieces
+// between crossings, so what they object to is looked at shape by shape.
+int DRouter::conflictsOf(int net, int l, const Rect& r) const {
   const GL& g = G_[l];
   int plo = g.H ? r.ly : r.lx, phi = g.H ? r.hy : r.hx, alo = g.H ? r.lx : r.ly, ahi = g.H ? r.hx : r.hy;
   int t = (int)(std::lower_bound(g.T.begin(), g.T.end(), (plo + phi) / 2) - g.T.begin());
   if (t >= g.nt || (t > 0 && (plo + phi) / 2 - g.T[t - 1] < g.T[t] - (plo + phi) / 2)) t--;
   int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), alo + g.hw) - g.C.begin()) - 1, c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), ahi - g.hw) - g.C.begin());
-  int s = 0;
-  if (c0 < 0 || c1 >= g.nc) s += 1000;
-  c0 = std::max(0, c0);
-  c1 = std::min(g.nc - 1, c1);
+  if (c0 < 0 || c1 >= g.nc) return 1000;
+  int hard = 0, soft = 0;
   size_t q = g.id(t, 0);
-  for (int c = c0; c < c1; c++) s += 100 * C_[q + c].w[kFixed] + C_[q + c].w[kRouted];
+  for (int c = c0; c < c1; c++) { hard += C_[q + c].w[kFixed]; soft += C_[q + c].w[kRouted]; }
+  if (!hard && !soft) return 0;
+  const Layer& L = T_.rl(l);
+  int s = hard && fixedClash(L.idx, r, net) ? 100 : 0;
+  if (!soft) return s;
+  std::vector<int> cells, seen;
+  std::vector<std::pair<int, Rect>> m;
+  Rect box;
+  addCells(l, r.bloat(L.maxSpacing()), cells);
+  for (int k : cells) for (int o : at_[k]) {
+    if (o == net || std::find(seen.begin(), seen.end(), o) != seen.end()) continue;
+    seen.push_back(o);
+    netShapes(o, m, box);
+    for (auto& x : m) if (x.first == L.idx && viaClash(r, x.second, L, x.second.minDim())) s++;
+  }
   return s;
 }
 
@@ -1103,13 +1160,13 @@ void DRouter::repairNet(int n) {
       if (v.size() == m) break;
       fillNotches(l, v, P, patch);
     }
-    if (L.minArea > 0) fixArea(l, v, P, patch);
+    if (L.minArea > 0) fixArea(n, l, v, P, patch);
   }
 }
 
 // Extends metal that is smaller than the minimum area along its track.
 template <class F>
-void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const {
+void DRouter::fixArea(int net, int l, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const {
   int64_t need = T_.rl(l).minArea;
   std::vector<int> uf(v.size());
   for (size_t i = 0; i < v.size(); i++) uf[i] = (int)i;
@@ -1139,11 +1196,10 @@ void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<Rect>& pins
     int a = g.H ? box.lx : box.ly, b = g.H ? box.hx : box.hy;
     Rect best;
     int bs = INT32_MAX;
-    for (int k = 0; k <= 4; k++) {
-      static const int order[] = {0, 4, 2, 1, 3};
-      int left = (int)((int64_t)ext * order[k] / 4) / grid * grid, right = ext - left;
+    for (int k : {0, 8, 4, 2, 6, 1, 7, 3, 5}) {
+      int left = (int)((int64_t)ext * k / 8) / grid * grid, right = ext - left;
       Rect r = g.H ? Rect(a - left, mid - g.hw, b + right, mid + g.hw) : Rect(mid - g.hw, a - left, mid + g.hw, b + right);
-      int c = db_.die.contains(r) ? conflictsOf(l, r) : 100000;
+      int c = db_.die.contains(r) ? conflictsOf(net, l, r) : 100000;
       if (c < bs) { bs = c; best = r; }
       if (c == 0) break;
     }
@@ -1231,18 +1287,19 @@ void DRouter::addHistory(const DrcViolation& v) {
   }
 }
 
+void DRouter::addCells(int l, const Rect& r, std::vector<int>& cells) const {
+  int x0 = std::max(0, (r.lx - db_.die.lx) / tile_), x1 = std::min(ntx_ - 1, (r.hx - 1 - db_.die.lx) / tile_);
+  int y0 = std::max(0, (r.ly - db_.die.ly) / tile_), y1 = std::min(nty_ - 1, (r.hy - 1 - db_.die.ly) / tile_);
+  for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) cells.push_back((l * nty_ + y) * ntx_ + x);
+}
+
 // Tiles of a net per layer: guide, pins and the old route.
 void DRouter::netCells(int n, std::vector<int>& cells) const {
   cells.clear();
-  auto add = [&](int l, const Rect& r) {
-    int x0 = std::max(0, (r.lx - db_.die.lx) / tile_), x1 = std::min(ntx_ - 1, (r.hx - 1 - db_.die.lx) / tile_);
-    int y0 = std::max(0, (r.ly - db_.die.ly) / tile_), y1 = std::min(nty_ - 1, (r.hy - 1 - db_.die.ly) / tile_);
-    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) cells.push_back((l * nty_ + y) * ntx_ + x);
-  };
   const Net& N = db_.nets[n];
-  for (auto& g : N.guides) add(T_.layers[g.layer].level, g.r);
-  for (int p : N.pins) for (auto& a : aps_[p]) { Point q = G_[a.l].at(a.t, a.c); add(a.l, Rect(q.x, q.y, q.x + 1, q.y + 1)); }
-  for (auto& w : N.wires) add(T_.layers[w.layer].level, w.rect());
+  for (auto& g : N.guides) addCells(T_.layers[g.layer].level, g.r, cells);
+  for (int p : N.pins) for (auto& a : aps_[p]) { Point q = G_[a.l].at(a.t, a.c); addCells(a.l, Rect(q.x, q.y, q.x + 1, q.y + 1), cells); }
+  for (auto& w : N.wires) addCells(T_.layers[w.layer].level, w.rect(), cells);
   std::sort(cells.begin(), cells.end());
   cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
 }

@@ -35,6 +35,8 @@ awk -v skip="$skip" '
   /^[ \t]*cell[ \t]*\(/ { n = $0; sub(/^[^(]*\([ \t"]*/, "", n); sub(/[ \t"]*\).*/, "", n); drop = n ~ skip; depth = 0; on = 1 }
   { if (on) { line = $0; o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c; if (!drop) print; if (depth <= 0 && o + c > 0) { on = 0; drop = 0 } } else print }
 ' "$lib" > "$work/synth.lib"
+# Mapping for speed first; upsize and dnsize then trade the rest of the period for area.
+script='+strash;dch;map,-B,0.9;topo;buffer,-c;upsize,{D};dnsize,{D};stime,-p'
 printf 'set_driving_cell %s\nset_load %s [all_outputs]\n' $driver $load > "$work/abc.constr"
 
 mkdir -p "$dir/netlist"
@@ -48,7 +50,7 @@ yosys -q -p "
   opt
   dfflibmap -liberty $work/synth.lib
   opt
-  abc -D $ps -constr $work/abc.constr -liberty $work/synth.lib
+  abc -script $script -D $ps -constr $work/abc.constr -liberty $work/synth.lib
   setundef -zero
   splitnets
   opt_clean -purge
