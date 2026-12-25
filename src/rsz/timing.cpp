@@ -103,118 +103,100 @@ Resizer::Move Resizer::bestSize(int i, double margin) {
   return best;
 }
 
-double Resizer::cost() { return -sta_.tns(MAX) - 5 * sta_.wns(MAX); }
-
-// Resizes many critical cells at once, none of them next to each other.
-int Resizer::sizeBatch(const RszOptions& o) {
+// Moves late nets to the fast ones of equivalent input pins.
+int Resizer::pinBatch(const RszOptions& o) {
   sta_.updateRequired();
-  std::vector<int> cand;
-  for (size_t i = 0; i < db_.insts.size(); i++) if (!db_.insts[i].dead && sta_.cell((int)i)) cand.push_back((int)i);
-  std::vector<Move> mv(cand.size());
-  parallelDynamic((int)cand.size(), [&](int k, int) { mv[k] = bestSize(cand[k], o.setupMargin); }, 32);
-  std::vector<Move> q;
-  for (auto& m : mv) if (m.inst >= 0 && m.gain > 0.01 * slewTyp_) q.push_back(m);
-  if (q.empty()) return 0;
-  std::sort(q.begin(), q.end(), [](const Move& a, const Move& b) { return a.gain != b.gain ? a.gain > b.gain : a.inst < b.inst; });
-  double c0 = cost();
-  for (int tries = 0; tries < 3; tries++) {
-    std::vector<char> lock(db_.nets.size(), 0);
-    size_t mark = log_.size();
-    int n = 0;
-    size_t lim = tries == 0 ? q.size() : tries == 1 ? (q.size() + 3) / 4 : (q.size() + 15) / 16;
-    for (size_t k = 0; k < lim; k++) {
-      bool ok = true;
-      for (int p : db_.insts[q[k].inst].pins) { int w = db_.pins[p].net; if (w >= 0 && !db_.isPGNet(w) && lock[w]) ok = false; }
-      if (!ok || !areaLeft(o, area(q[k].macro) - area(db_.insts[q[k].inst].macro))) continue;
-      for (int p : db_.insts[q[k].inst].pins) { int w = db_.pins[p].net; if (w >= 0 && !db_.isPGNet(w) && !sta_.isClockNet(w)) lock[w] = 1; }
-      n++;
-      swap(q[k].inst, q[k].macro);
-    }
-    double c1 = cost();
-    if (c1 < c0 - 1e-6) { st_.resized += n; return n; }
-    undo(mark);
-    if (lim < 4) break;
-  }
-  return 0;
-}
-
-// Smaller sizes for relaxed cells that load critical nets.
-int Resizer::shedLoad(const RszOptions& o) {
-  sta_.updateRequired();
-  std::vector<Move> q;
-  std::vector<char> seen(db_.insts.size(), 0);
-  for (size_t n = 0; n < db_.nets.size(); n++) {
-    const Net& N = db_.nets[n];
-    if (N.dead || isPG(N.use) || N.use == Use::TIEOFF) continue;
-    int d = db_.netDriver((int)n);
-    if (d < 0 || db_.pins[d].inst < 0 || sta_.isClockPin(d) || sta_.pinSlack(d, MAX) >= o.setupMargin) continue;
-    for (int p : N.pins) {
-      int i = db_.pins[p].inst;
-      if (p == d || i < 0 || seen[i] || db_.insts[i].dontTouch || db_.insts[i].stat == PStat::FIXED) continue;
-      const LibCell* c = sta_.cell(i);
-      if (!c || c->isSeq()) continue;
-      int out = -1, no = 0;
-      for (size_t k = 0; k < c->ports.size(); k++) if (c->ports[k].dir == PinDir::OUTPUT) { out = (int)k; no++; }
-      if (no != 1) continue;
-      int x = sta_.pinOfPort(i, out);
-      if (x < 0 || db_.pins[x].net < 0) continue;
-      double sl = sta_.pinSlack(x, MAX) - o.setupMargin;
-      if (sl <= 0.2 * slewTyp_) continue;
-      double load = sta_.netCap(db_.pins[x].net), in = 0;
-      for (int ai : c->arcsTo[out]) { int f = sta_.pinOfPort(i, c->arcs[ai].from); if (f >= 0) in = std::max(in, (double)sta_.pinSlew(f)); }
-      double s0, d0 = sta_.cellDelay(*c, out, in, load, &s0);
-      int pt = sta_.portOfPin(p);
-      Move best;
-      for (int m : sizes(db_.insts[i].macro)) {
-        const LibCell* t = sta_.cellOfMacro(m);
-        int op = t->findPort(c->ports[out].name), ip = t->findPort(c->ports[pt].name);
-        double dc = std::max(t->ports[ip].cap[0], t->ports[ip].cap[1]) - std::max(c->ports[pt].cap[0], c->ports[pt].cap[1]);
-        if (dc >= 0 || (t->ports[op].maxCap > 0 && load > 0.9 * t->ports[op].maxCap)) continue;
-        double s1, d1 = sta_.cellDelay(*t, op, in, load, &s1);
-        if (s1 > 0.9 * sta_.slewLimit(x) || d1 - d0 + slewGain_ * (s1 - s0) > 0.7 * sl) continue;
-        double g = -upstream(p, dc);
-        if (g > best.gain) { best.gain = g; best.inst = i; best.macro = m; }
+  computeFlow(o);
+  struct Job { double gain; int inst; std::vector<std::pair<int, int>> sw; };
+  for (auto& I : db_.insts) if (!I.dead) if (const LibCell* lc = sta_.cellOfMacro(I.macro)) commuting(lc);
+  std::vector<Job> jobs(db_.insts.size());
+  const double unit = area0_ / period_;
+  parallelDynamic((int)db_.insts.size(), [&](int i, int) {
+    const Inst& I = db_.insts[i];
+    jobs[i].gain = 0;
+    const LibCell* lc = I.dead || I.dontTouch ? nullptr : sta_.cell(i);
+    if (!lc) return;
+    const auto& groups = comm_.at(lc);
+    if (groups.empty()) return;
+    int op = -1, u = -1;
+    for (size_t p = 0; p < lc->ports.size(); p++) if (lc->ports[p].dir == PinDir::OUTPUT) { op = (int)p; u = sta_.pinOfPort(i, op); }
+    if (u < 0 || db_.pins[u].net < 0 || flow_[u][0] + flow_[u][1] < 1e-4 * unit) return;
+    double load = sta_.netCap(db_.pins[u].net), before = -kUnset, after = -kUnset;
+    struct In { int pin, port; double arr, slew; };
+    for (auto& g : groups) {
+      std::vector<In> in;
+      for (int pt : g) {
+        int q = sta_.pinOfPort(i, pt);
+        if (q < 0 || db_.pins[q].net < 0) return;
+        double a = sta_.pinArrival(q, MAX);
+        in.push_back({q, pt, a < -kUnset / 2 ? -kUnset : a, sta_.pinSlew(q)});
       }
-      if (best.inst >= 0 && best.gain > 0.002 * slewTyp_) { q.push_back(best); seen[i] = 1; }
+      double sl = 0;
+      for (auto& x : in) if (x.arr > -kUnset / 2) sl = std::max(sl, x.slew);
+      std::vector<std::pair<double, int>> pins;  // delay through the pin
+      for (size_t k = 0; k < in.size(); k++) pins.emplace_back(sta_.cellDelay(*lc, op, sl, load, nullptr, in[k].port), (int)k);
+      for (size_t k = 0; k < in.size(); k++) if (in[k].arr > -kUnset / 2) before = std::max(before, in[k].arr + pins[k].first);
+      std::vector<int> nets(in.size());
+      for (size_t k = 0; k < in.size(); k++) nets[k] = (int)k;
+      std::stable_sort(nets.begin(), nets.end(), [&](int a, int b) { return in[a].arr > in[b].arr; });
+      std::stable_sort(pins.begin(), pins.end(), [](const std::pair<double, int>& a, const std::pair<double, int>& b) { return a.first < b.first; });
+      std::vector<int> at(in.size());  // which net sits on a pin now
+      for (size_t k = 0; k < in.size(); k++) at[k] = (int)k;
+      for (size_t k = 0; k < in.size(); k++) {
+        if (in[nets[k]].arr > -kUnset / 2) after = std::max(after, in[nets[k]].arr + pins[k].first);
+        int to = pins[k].second, from = (int)(std::find(at.begin(), at.end(), nets[k]) - at.begin());
+        if (from != to) { jobs[i].sw.emplace_back(in[from].pin, in[to].pin); std::swap(at[from], at[to]); }
+      }
     }
-  }
+    if (jobs[i].sw.empty() || before - after < 2e-3 * slewTyp_) { jobs[i].sw.clear(); return; }
+    jobs[i].inst = i;
+    jobs[i].gain = (before - after) * (flow_[u][0] + flow_[u][1]);
+  }, 64);
+  std::vector<Job*> q;
+  for (auto& j : jobs) if (!j.sw.empty()) q.push_back(&j);
   if (q.empty()) return 0;
-  double c0 = cost();
-  size_t mark = log_.size();
-  for (auto& m : q) swap(m.inst, m.macro);
-  if (cost() < c0 - 1e-6) { st_.resized += (int)q.size(); return (int)q.size(); }
-  undo(mark);
+  std::sort(q.begin(), q.end(), [](const Job* a, const Job* b) { return a->gain != b->gain ? a->gain > b->gain : a->inst < b->inst; });
+  double c0 = objective(o);
+  for (size_t lim = q.size(); lim > 0; lim /= 8) {
+    size_t mark = log_.size();
+    for (size_t k = 0; k < lim; k++) for (auto& s : q[k]->sw) swapPins(s.first, s.second);
+    if (objective(o) < c0 - 1e-6) { st_.swapped += (int)lim; return (int)lim; }
+    undo(mark);
+  }
   return 0;
 }
 
-// Rebuilds many critical nets with buffers at once.
+// Rebuilds many critical nets with buffers at once. The price of the slack at a driver decides how
+// much buffer area its gain is worth.
 int Resizer::bufferBatch(const RszOptions& o) {
   sta_.updateRequired();
+  computeFlow(o);
+  const double unit = area0_ / period_;
   std::vector<int> nets;
   for (size_t n = 0; n < db_.nets.size(); n++) {
     const Net& N = db_.nets[n];
     if (N.dead || isPG(N.use) || N.use == Use::TIEOFF || N.dontTouch || N.pins.size() < 2) continue;
     int d = db_.netDriver((int)n);
-    if (d < 0 || sta_.isClockPin(d) || sta_.pinSlack(d, MAX) >= o.setupMargin) continue;
+    if (d < 0 || sta_.isClockPin(d) || flow_[d][0] + flow_[d][1] < 1e-4 * unit) continue;
     nets.push_back((int)n);
   }
   struct Cand { double gain; int net; Plan p; };
   std::vector<Cand> c(nets.size());
   parallelDynamic((int)nets.size(), [&](int k, int) {
-    int n = nets[k];
+    int n = nets[k], d = db_.netDriver(n);
+    double f = flow_[d][0] + flow_[d][1], now = kUnset;
     c[k].net = n;
     c[k].gain = 0;
-    double now = kUnset;
     for (int p : db_.nets[n].pins) if (!db_.isDriver(p)) now = std::min(now, (double)sta_.pinSlack(p, MAX));
-    c[k].p = plan(n, TIMING, o, false);
-    if (c[k].p.ok && c[k].p.area > 0) c[k].gain = c[k].p.slack - now;
-    if (c[k].gain < 0.05 * slewTyp_) c[k].p = Plan();
+    c[k].p = plan(n, TIMING, o, false, 1 / f);
+    if (c[k].p.ok && c[k].p.area > 0) c[k].gain = f * (c[k].p.slack - now - 0.02 * slewTyp_) - c[k].p.area;
+    if (c[k].gain <= 0) c[k].p = Plan();
   }, 4);
   std::vector<Cand*> q;
   for (auto& x : c) if (x.p.ok) q.push_back(&x);
   if (q.empty()) return 0;
   std::sort(q.begin(), q.end(), [](const Cand* a, const Cand* b) { return a->gain != b->gain ? a->gain > b->gain : a->net < b->net; });
-  double c0 = cost();
+  double c0 = objective(o);
   for (int tries = 0; tries < 3; tries++) {
     // Neighbouring nets change each other's slack, so only one of them is rebuilt per batch.
     std::vector<char> lock(db_.insts.size(), 0);
@@ -227,7 +209,7 @@ int Resizer::bufferBatch(const RszOptions& o) {
       for (int p : db_.nets[q[k]->net].pins) if (db_.pins[p].inst >= 0) lock[db_.pins[p].inst] = 1;
       made += apply(q[k]->net, q[k]->p, "tbuf");
     }
-    if (cost() < c0 - 1e-6) { st_.buffers += made; return made; }
+    if (objective(o) < c0 - 1e-6) { st_.buffers += made; return made; }
     undo(mark);
     if (lim < 4) break;
   }
@@ -312,41 +294,37 @@ int Resizer::repairSetup(const RszOptions& o) {
   }
   if (o.verbose) out("  %-10s %10s %12s %8s %9s %9s %9s", "step", "wns", "tns", "paths", "resized", "buffers", "area");
   auto line = [&](const char* s) {
+    if (getenv("LR_DEBUG")) out("   t=%.2f", tm.sec());
     if (o.verbose) out("  %-10s %10.4f %12.3f %8d %9d %9d %9.0f", s, sta_.wns(MAX) / sta_.timeUnit, sta_.tns(MAX) / sta_.timeUnit, sta_.violations(MAX), st_.resized, st_.buffers, usedArea_);
   };
   line("start");
-  int rounds = o.maxPasses > 0 ? o.maxPasses : 30;
-  double last = cost();
-  int dull = 0;
+  startPrices();
+  const int rounds = o.maxPasses > 0 ? o.maxPasses : 6;
+  double last = objective(o);
   for (int r = 0; r < rounds; r++) {
-    int n = 0;
-    if (o.sizing) n += sizeBatch(o);
-    if (o.buffering && r % 2 == 1) n += bufferBatch(o);
-    if (o.sizing && r % 4 == 3) n += shedLoad(o);
-    if (r % 5 == 4 || n == 0) { char b[24]; snprintf(b, sizeof b, "round %d", r + 1); line(b); }
-    double c = cost();
-    dull = c > last - 0.003 * last ? dull + 1 : 0;
-    last = c;
-    if (sta_.worstSlack(MAX) >= o.setupMargin || dull >= 4) break;
-    if (n == 0 && r % 2 == 1) break;
+    if (o.sizing) st_.resized += sizeLagrange(o, r == 0 ? 20 : 12);
+    else computeShare(0);
+    if (o.pinSwap) pinBatch(o);
+    if (o.buffering) for (int k = 0; k < 4 && bufferBatch(o) > 3; k++) {}
+    line(strf("round %d", r + 1).c_str());
+    double j = objective(o);
+    if (j > last - 2e-3 * last) break;
+    last = j;
   }
-  line("batch");
-  // One path at a time, worst endpoint first.
+  if (o.sizing) st_.resized += sizeLagrange(o, 20);
+  line("size");
+  // The worst paths one by one, with exact timing for every change.
   std::set<int> stuck;
-  std::vector<int> ends = sta_.violatingEndpoints(MAX, o.setupMargin);
-  int budget = std::max(200, (int)(ends.size() * o.tnsPercent / 100 * 4)), fixed = 0;
   Timer t1;
-  double limit = 20 + 1e-3 * (double)db_.insts.size();
-  while (budget-- > 0 && t1.sec() < limit) {
-    ends = sta_.violatingEndpoints(MAX, o.setupMargin);
+  const double limit = 1 + 2e-4 * (double)db_.insts.size();
+  int fails = 0;
+  while (t1.sec() < limit && fails < 12) {
     int e = -1;
-    double ws = kUnset;
-    size_t alive = 0;
-    for (int p : ends) if (!stuck.count(p)) { alive++; double s = sta_.endSlack(p, MAX); if (s < ws) { ws = s; e = p; } }
+    double ws = o.setupMargin;
+    for (int p : sta_.endpoints()) { double s = sta_.endSlack(p, MAX); if (s < ws && !stuck.count(p)) { ws = s; e = p; } }
     if (e < 0) break;
-    if (fixPath(e, o)) fixed++;
-    else stuck.insert(e);
-    if (stuck.size() > 60 && fixed == 0) break;
+    if (fixPath(e, o)) fails = 0;
+    else { stuck.insert(e); fails++; }
   }
   line("paths");
   if (o.verbose) info("RSZ", 12, "repair_timing -setup: wns %.4f -> %.4f, tns %.3f -> %.3f, violating endpoints %d -> %d, %d resized, %d buffers, %d pin swaps, area %+.1f%%, %.1fs", w0 / sta_.timeUnit, sta_.worstSlack(MAX) / sta_.timeUnit, t0 / sta_.timeUnit, sta_.tns(MAX) / sta_.timeUnit, v0, sta_.violations(MAX), st_.resized, st_.buffers, st_.swapped, 100 * (usedArea_ / a0 - 1), tm.sec());

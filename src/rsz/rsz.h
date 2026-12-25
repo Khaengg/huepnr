@@ -1,5 +1,7 @@
 // HuePnR - gate sizing, buffering and timing repair.
 #pragma once
+#include <array>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -81,19 +83,37 @@ class Resizer {
   struct Plan { bool ok = false; double slack = 0, area = 0; int root = -1; std::vector<Opt> opt; std::vector<Point> at; std::vector<int> pin; int driver = -1; };  // driver: master for the driving cell
   enum Mode { DRV, TIMING };
   // Best buffer tree for a net. For DRV the cheapest tree within the limits, for TIMING the one with
-  // the best slack. sizes: also try other sizes of the driver.
-  Plan plan(int net, Mode mode, const RszOptions& o, bool sizes);
+  // the best slack. sizes: also try other sizes of the driver. areaWorth: ns per um^2 of buffers.
+  Plan plan(int net, Mode mode, const RszOptions& o, bool sizes, double areaWorth = -1);
   int apply(int net, const Plan& p, const char* prefix);  // returns the number of buffers
 
   // --- timing
   struct Move { double gain = 0; int inst = -1, macro = -1; };
   Move bestSize(int inst, double margin);
   double upstream(int pin, double dCap);  // extra delay of the driver of a pin for dCap more load
-  int sizeBatch(const RszOptions& o);
+  int pinBatch(const RszOptions& o);
   int bufferBatch(const RszOptions& o);
-  int shedLoad(const RszOptions& o);
   int fixPath(int endPin, const RszOptions& o);
-  double cost() ;  // negative slack, for accepting changes
+
+  // --- Lagrangian relaxation (lagrange.cpp)
+  // Every violating or nearly critical endpoint gets a price for its slack. The prices flow back
+  // through the netlist, split where paths meet, so each cell knows what its delay is worth.
+  std::vector<std::array<float, 2>> flow_;  // um^2 per ns, per pin and edge
+  std::vector<double> nu_;                  // share of each endpoint in the price of the worst slack
+  double price_ = 1;                        // percent of area paid for one percent of the period
+  double period_ = 0, area0_ = 0, violRef_ = 1;
+  void startPrices();
+  void updatePrices(const RszOptions& o);
+  void computeFlow(const RszOptions& o);
+  void computeShare(double keep);
+  std::vector<std::array<float, 2>> share_;
+  int sizeSweep(const RszOptions& o);
+  double objective(const RszOptions& o);
+  int sizeLagrange(const RszOptions& o, int iterations);
+  const std::vector<int>& arcMatch(const LibCell* a, const LibCell* b);
+  std::map<std::pair<const LibCell*, const LibCell*>, std::vector<int>> arcMatch_;
+  std::map<std::pair<const LibCell*, const LibCell*>, std::vector<int>> portMatch_;
+  const std::vector<int>& portMatch(const LibCell* a, const LibCell* b);
 
   Db& db_;
   Sta& sta_;

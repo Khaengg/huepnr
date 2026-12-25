@@ -176,6 +176,8 @@ class Sta {
   void gateDelay(const LibCell& c, const LibArc& a, int rfOut, double inSlew, double load, double& delay, double& slew) const;
   // Worst delay over the arcs into the output port.
   double cellDelay(const LibCell& c, int outPort, double inSlew, double load, double* outSlew = nullptr, int fromPort = -1) const;
+  bool arcEnabled(int inst, const LibCell& lc, const LibArc& a) const;  // not blocked by constants
+  static void outEdges(const LibArc& a, int rfIn, bool out[2]);
   static void wireRamp(double elmore, double slew, double span, double& delay, double& slewOut);
   double slewSpan(int corner = 0) const;  // full swing ramp / measured slew
 
@@ -226,8 +228,6 @@ class Sta {
   bool resolveExc(const Tag& t, int endPin, int captureEdge, int mm, double& launchTime, double& captureTime, bool& maxDelay);
   bool matchExc(const PathException& e, int id, const Tag& t, int endPin, int captureEdge, int mm) const;
   double crprCredit(int c, const Tag& launch, int capturePin, int captureTag, int captureRf, int mm);
-  bool arcEnabled(int inst, const LibCell& lc, const LibArc& a) const;
-  static void outEdges(const LibArc& a, int rfIn, bool out[2]);
   int transitTag(int c, int tag, int inst, const LibArc& a, int fromPin, int toPin, int rfIn);
   bool prevPoint(int c, int pin, int tag, int mm, int rf, int& ppin, int& ptag, int& prf);
   void tracePath(int c, int pin, int tag, int mm, int rf, std::vector<PathPoint>& pts, int& rootTag);

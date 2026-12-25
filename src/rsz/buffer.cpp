@@ -24,7 +24,7 @@ const double kSlew = 2.2;       // 10-90 transition of one pole, per time consta
 const size_t kKeep = 20;        // options kept per place
 }  // namespace
 
-Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySizes) {
+Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySizes, double areaWorth) {
   Plan P;
   const Net& N = db_.nets[net];
   int d = db_.netDriver(net);
@@ -89,7 +89,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   }
 
   // eff is what options are ranked by: slack in timing mode, negated cost in DRV mode.
-  const double lam = mode == TIMING ? 2e-4 * slewTyp_ / std::max(1e-9, bufs_[0].area) * 50 : 0;
+  const double lam = mode != TIMING ? 0 : areaWorth >= 0 ? areaWorth : 0.01 * slewTyp_ / std::max(1e-9, bufs_[0].area);
   const double eps = mode == TIMING ? 1 : 0.05 * bufs_[0].area / std::max(1e-9, slewTyp_);
   auto effOf = [&](double req, double area) { return mode == TIMING ? req - lam * area : eps * req - area; };
   std::vector<std::vector<int>> L(n);
