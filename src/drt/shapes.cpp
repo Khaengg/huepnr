@@ -222,7 +222,7 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
     const auto& S = R.s[li];
     if (S.empty()) continue;
     bool cut = L.isCut();
-    int maxSp = cut ? std::max(L.spacing, L.cutAdjSpacing) : L.maxSpacing();
+    int maxSp = cut ? L.spacing : L.maxSpacing();
     // Wide-metal spacing only matters next to wide shapes; routes themselves are narrow.
     int sp0 = L.spacing > 0 ? L.spacing : L.spacingFor(L.width, 0);
     parallelDynamic((int)S.size(), [&](int i, int th) {

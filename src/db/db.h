@@ -17,11 +17,6 @@ const char* useName(Use u);
 Use parseUse(const std::string& s);
 inline bool isPG(Use u) { return u == Use::POWER || u == Use::GROUND; }
 
-struct EolRule {
-  int spacing = 0, eolWidth = 0, within = 0;
-  bool par = false, twoEdges = false;
-  int parSpace = 0, parWithin = 0;
-};
 struct RangeRule { int spacing = 0, lo = 0, hi = 0; };
 struct EnclosureRule { bool below = true, above = true; int ov1 = 0, ov2 = 0; int minWidth = 0; };
 
@@ -35,14 +30,11 @@ struct Layer {
   int width = 0, minWidth = 0, maxWidth = 0;
   int pitchX = 0, pitchY = 0, offX = 0, offY = 0;
   int64_t minArea = 0, minEnclosedArea = 0;
-  int minStep = 0;
   // Spacing.
   int spacing = 0;                       // default minimum spacing
   std::vector<int> tblPrl, tblWidth;     // PARALLELRUNLENGTH table
   std::vector<std::vector<int>> tblSp;   // [width row][prl column]
   std::vector<RangeRule> ranges;
-  std::vector<EolRule> eol;
-  int cutAdjSpacing = 0, cutAdjCuts = 0, cutAdjWithin = 0;
   std::vector<EnclosureRule> encl;
   // Electrical.
   double rPerSq = 0;        // ohm/square

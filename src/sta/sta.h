@@ -162,6 +162,7 @@ class Sta {
   void drvViolations(std::vector<DrvItem>& out);  // worst first per kind
   std::vector<int> violatingEndpoints(int mm, double margin = 0);
 
+  int pathCorner = -1;  // the path searches below look at this corner only; -1 = the worst of all
   // Worst paths ordered by slack. filter may reject an endpoint.
   std::vector<TimingPath> findPaths(int mm, int endpointCount, double slackLimit,
                                     const std::function<bool(const TimingPath&)>& filter = nullptr, int nworst = 1);
@@ -214,6 +215,7 @@ class Sta {
   void incrementalPropagate();
   void computePin(int c, int pin);
   void computeDriver(int c, int pin);
+  void portDriver(int c, int pin, double slew[2], double delay[2]);
   void computeSource(int c, int pin);
   void computeNet(int c, int net);
   void evalEndpoint(int c, int pin, const std::function<void(const EndEval&)>& fn);

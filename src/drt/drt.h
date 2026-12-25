@@ -3,8 +3,8 @@
 // Wires run on the preferred-direction tracks of every layer and change layers where tracks of
 // neighbouring layers cross. For each wire piece and each via position the router keeps the
 // number of nearby shapes that would break a spacing rule, so a search step can price rule
-// violations with one table lookup. Nets are routed one at a time inside their global routing
-// guides; nets with violations are ripped up and rerouted with growing penalties.
+// violations with one table lookup. Nets are routed inside their global routing guides; nets with
+// violations are ripped up and rerouted with growing penalties.
 #pragma once
 #include <string>
 #include <vector>

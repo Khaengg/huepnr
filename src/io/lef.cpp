@@ -1,5 +1,6 @@
 // HuePnR - LEF 5.x reader (technology and macros).
 #include <cmath>
+#include <map>
 
 #include "io/io.h"
 #include "io/lexer.h"
@@ -38,8 +39,13 @@ class LefReader {
     finishLayers();
   }
   int nMacros = 0, nLayers = 0, nVias = 0;
+  std::map<std::string, std::vector<std::string>> unchecked;  // rules without a check -> layers that have them
 
  private:
+  void uncheckedRule(const Layer& L, const std::string& rule) {
+    auto& v = unchecked[rule];
+    if (v.empty() || v.back() != L.name) v.push_back(L.name);
+  }
   int d(double um) {
     if (t_.dbu == 0) t_.dbu = 1000;
     double v = um * t_.dbu;
@@ -102,7 +108,7 @@ class LefReader {
       else if (k == "MAXWIDTH") { L.maxWidth = d(lx_.num()); lx_.skipStmt(); }
       else if (k == "AREA") { L.minArea = d2(lx_.num()); lx_.skipStmt(); }
       else if (k == "MINENCLOSEDAREA") { L.minEnclosedArea = d2(lx_.num()); lx_.skipStmt(); }
-      else if (k == "MINSTEP") { if (lx_.isNum()) L.minStep = d(lx_.num()); lx_.skipStmt(); }
+      else if (k == "MINSTEP" || k == "MINIMUMCUT" || k == "MINSIZE" || k == "PROTRUSIONWIDTH" || k == "ARRAYSPACING") { uncheckedRule(L, k); lx_.skipStmt(); }
       else if (k == "THICKNESS") { L.thickness = lx_.num(); lx_.skipStmt(); }
       else if (k == "HEIGHT") { L.height = lx_.num(); lx_.skipStmt(); }
       else if (k == "RESISTANCE") {
@@ -157,13 +163,8 @@ class LefReader {
       bool other = false;
       while (!lx_.accept(";")) {
         std::string k = lx_.str();
-        if (k == "ADJACENTCUTS") {
-          L.cutAdjCuts = (int)lx_.integer();
-          lx_.expect("WITHIN");
-          L.cutAdjWithin = d(lx_.num());
-          L.cutAdjSpacing = s;
-          other = true;
-        } else if (k == "SAMENET" || k == "LAYER" || k == "PARALLELOVERLAP" || k == "AREA") other = true;
+        if (k == "ADJACENTCUTS" || k == "PARALLELOVERLAP" || k == "AREA") { uncheckedRule(L, k + " spacing"); other = true; }
+        else if (k == "SAMENET" || k == "LAYER") other = true;
       }
       if (!other) L.spacing = std::max(L.spacing, s);
       return;
@@ -176,19 +177,7 @@ class LefReader {
       L.ranges.push_back(r);
       lx_.skipStmt();
     } else if (lx_.accept("ENDOFLINE")) {
-      EolRule e;
-      e.spacing = s;
-      e.eolWidth = d(lx_.num());
-      lx_.expect("WITHIN");
-      e.within = d(lx_.num());
-      if (lx_.accept("PARALLELEDGE")) {
-        e.par = true;
-        e.parSpace = d(lx_.num());
-        lx_.expect("WITHIN");
-        e.parWithin = d(lx_.num());
-        e.twoEdges = lx_.accept("TWOEDGES");
-      }
-      L.eol.push_back(e);
+      uncheckedRule(L, "ENDOFLINE spacing");
       lx_.skipStmt();
     } else if (lx_.peek() == ";") {
       L.spacing = L.spacing == 0 ? s : std::min(L.spacing, s);
@@ -197,7 +186,7 @@ class LefReader {
   }
 
   void spacingTable(Layer& L) {
-    if (!lx_.accept("PARALLELRUNLENGTH")) { lx_.skipStmt(); return; }
+    if (!lx_.accept("PARALLELRUNLENGTH")) { uncheckedRule(L, "SPACINGTABLE " + lx_.str()); lx_.skipStmt(); return; }
     L.tblPrl.clear(); L.tblWidth.clear(); L.tblSp.clear();
     while (lx_.isNum()) L.tblPrl.push_back(d(lx_.num()));
     while (lx_.accept("WIDTH")) {
@@ -218,6 +207,7 @@ class LefReader {
       if (n == "LEF58_TYPE" && v.find("TYPE") != std::string::npos && L.type == LayerType::ROUTING &&
           v.find("MIMCAP") != std::string::npos)
         L.type = LayerType::OTHER;
+      else if (n.rfind("LEF58_", 0) == 0 && n != "LEF58_TYPE") uncheckedRule(L, n);
       if (lx_.eof()) break;
     }
   }
@@ -526,6 +516,11 @@ void readLef(Db& db, const std::string& file) {
   LefReader r(db, file);
   r.run();
   info("LEF", 1, "%s: %d layers, %d vias, %d macros", file.substr(file.rfind('/') + 1).c_str(), r.nLayers, r.nVias, r.nMacros);
+  for (auto& u : r.unchecked) {
+    std::string s;
+    for (auto& l : u.second) s += " " + l;
+    warn("LEF", 3, "the router does not check %s, defined for%s", u.first.c_str(), s.c_str());
+  }
 }
 
 }  // namespace hue

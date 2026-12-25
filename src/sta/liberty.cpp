@@ -530,6 +530,8 @@ class LibParser {
         if (auto* s = k.attr("data_in")) c.nextState = *s;
       } else if (k.name == "leakage_power") {
         if (auto* s = k.attr("value")) { leakSum += atof(s->c_str()); leakN++; }
+      } else if (k.name == "memory") {
+        c.isMacro = true;
       } else if (k.name == "pg_pin") {
         for (auto& n : k.args) {
           int id = (int)c.ports.size();
@@ -545,6 +547,8 @@ class LibParser {
     for (auto& p : c.ports)
       if (!p.funcStr.empty() && !parseLibFunc(p.funcStr, c, p.func)) p.func.nodes.clear();
     for (auto& pd : pend_) timingOf(c, pd.port, *pd.g, pd.bus);
+    // A black box with setup and hold times.
+    if (!c.isSeq() && !c.isICG) for (auto& a : c.arcs) c.isMacro |= isCheckArc(a.type);
     lib_->byName[c.name] = &c;
     lib_->cells.push_back(std::move(cp));
   }

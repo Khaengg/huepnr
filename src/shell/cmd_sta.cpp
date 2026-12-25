@@ -68,6 +68,13 @@ static void reportChecks(Args& a) {
   int digits = a.integer("-digits", 4);
   int count = std::max({a.integer("-group_count", 1), a.integer("-endpoint_count", 1), a.integer("-max_paths", 1), a.integer("-group_path_count", 1)});
   double limit = a.has("-slack_max") ? a.num("-slack_max", 0) * sta().timeUnit : a.has("-slack_lesser_than") ? a.num("-slack_lesser_than", 0) * sta().timeUnit : 1e29;
+  struct OneCorner {
+    ~OneCorner() { sta().pathCorner = -1; }
+  } reset;
+  if (a.has("-corner")) {
+    sta().pathCorner = sta().findCorner(a.str("-corner"));
+    if (sta().pathCorner < 0) throw Error("there is no corner " + a.str("-corner"));
+  }
   if (fmt == "end" || fmt == "summary") {
     out("%-50s %-50s %10s", "Startpoint", "Endpoint", "Slack");
     out("%s", std::string(112, '-').c_str());

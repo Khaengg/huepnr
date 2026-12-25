@@ -731,8 +731,44 @@ void Sta::checkReferences() {
   }
 }
 
+// Slew at an input port and delay of the cell or resistor behind it. Of the cell only the part of the
+// delay that the load causes counts.
+void Sta::portDriver(int ci, int pin, double slew[2], double delay[2]) {
+  Corner& C = corners[ci];
+  slew[RISE] = slew[FALL] = delay[RISE] = delay[FALL] = 0;
+  const int net = db.pins[pin].net;
+  auto pd = sdc.portDrive.find(pin);
+  const LibCell* lc = pd == sdc.portDrive.end() || net < 0 ? nullptr : C.find(pd->second.cell);
+  if (lc) {
+    int op = pd->second.toPort.empty() ? -1 : lc->findPort(pd->second.toPort);
+    if (op < 0) for (size_t j = 0; j < lc->ports.size(); j++) if (lc->ports[j].dir == PinDir::OUTPUT) { op = (int)j; break; }
+    int fp = pd->second.fromPort.empty() ? -1 : lc->findPort(pd->second.fromPort);
+    if (op >= 0) for (int ai : lc->arcsTo[op]) {
+      const LibArc& a = lc->arcs[ai];
+      if (isCheckArc(a.type) || (fp >= 0 && a.from != fp)) continue;
+      for (int rf = 0; rf < 2; rf++) {
+        if (a.delay[rf].empty()) continue;
+        double d1, s1, d0, s0;
+        gateDelay(*lc, a, rf, pd->second.inSlew[rf], C.net[net].c[rf], d1, s1);
+        gateDelay(*lc, a, rf, pd->second.inSlew[rf], 0, d0, s0);
+        delay[rf] = std::max(delay[rf], d1 - d0);
+        slew[rf] = std::max(slew[rf], s1);
+      }
+    }
+  }
+  auto pr = sdc.portRes.find(pin);
+  if (pr != sdc.portRes.end() && net >= 0)
+    for (int rf = 0; rf < 2; rf++) { double rc = pr->second * C.net[net].c[rf]; delay[rf] += rc * M_LN2; slew[rf] = std::max(slew[rf], rc * 2.2 / slewSpan(ci)); }
+}
+
 void Sta::computeSource(int ci, int pin) {
   Corner& C = corners[ci];
+  double sl[2] = {0, 0}, dd[2] = {0, 0};
+  if (db.pins[pin].inst < 0) {
+    portDriver(ci, pin, sl, dd);
+    auto ps = sdc.portSlew.find(pin);
+    for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = (float)std::max(sl[rf], ps == sdc.portSlew.end() ? 0 : ps->second[mm][rf]);
+  }
   auto ck = clkAtPin_.find(pin);
   if (ck != clkAtPin_.end()) {
     ArrVec old = std::move(C.arr[pin]);
@@ -763,49 +799,15 @@ void Sta::computeSource(int ci, int pin) {
         t.clkEdge = k * 2 + rf;
         t.isClk = true;
         int id = internTag(t);
-        for (int mm = 0; mm < 2; mm++) mergeArr(C.arr[pin], id, mm, rf, (float)(K.wave[rf] + clkLatency(t.clkEdge, mm) + extra[mm]));
+        for (int mm = 0; mm < 2; mm++) mergeArr(C.arr[pin], id, mm, rf, (float)(K.wave[rf] + clkLatency(t.clkEdge, mm) + extra[mm] + (K.propagated ? dd[rf] : 0)));
       }
     }
     C.idealClk[pin] = ideal;
-    if (db.pins[pin].inst < 0) {
-      auto it = sdc.portSlew.find(pin);
-      for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = it == sdc.portSlew.end() ? 0.f : (float)it->second[mm][rf];
-    }
     return;
   }
   // Input port.
   C.arr[pin].clear();
   C.idealClk[pin] = 0;
-  double sl[2] = {0, 0}, dd[2] = {0, 0};
-  auto ps = sdc.portSlew.find(pin);
-  auto pd = sdc.portDrive.find(pin);
-  int net = db.pins[pin].net;
-  if (pd != sdc.portDrive.end() && net >= 0) {
-    const LibCell* lc = C.find(pd->second.cell);
-    if (lc) {
-      int op = pd->second.toPort.empty() ? -1 : lc->findPort(pd->second.toPort);
-      if (op < 0) for (size_t j = 0; j < lc->ports.size(); j++) if (lc->ports[j].dir == PinDir::OUTPUT) { op = (int)j; break; }
-      int fp = pd->second.fromPort.empty() ? -1 : lc->findPort(pd->second.fromPort);
-      if (op >= 0) {
-        for (int ai : lc->arcsTo[op]) {
-          const LibArc& a = lc->arcs[ai];
-          if (isCheckArc(a.type) || (fp >= 0 && a.from != fp)) continue;
-          for (int rf = 0; rf < 2; rf++) {
-            if (a.delay[rf].empty()) continue;
-            double d1, s1, d0, s0;
-            gateDelay(*lc, a, rf, pd->second.inSlew[rf], C.net[net].c[rf], d1, s1);
-            gateDelay(*lc, a, rf, pd->second.inSlew[rf], 0, d0, s0);
-            dd[rf] = std::max(dd[rf], d1 - d0);
-            sl[rf] = std::max(sl[rf], s1);
-          }
-        }
-      }
-    }
-  }
-  auto pr = sdc.portRes.find(pin);
-  if (pr != sdc.portRes.end() && net >= 0)
-    for (int rf = 0; rf < 2; rf++) { double rc = pr->second * C.net[net].c[rf]; dd[rf] += rc * M_LN2; sl[rf] = std::max(sl[rf], rc * 2.2 / slewSpan(ci)); }
-  for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = (float)std::max(sl[rf], ps == sdc.portSlew.end() ? 0 : ps->second[mm][rf]);
   auto launch = [&](int edge, int rf) {
     Tag t;
     t.clkEdge = edge;
@@ -1745,7 +1747,7 @@ bool Sta::worstPathTo(int endPin, int mm, TimingPath& p, int onlyExc) {
   double best = 1e30;
   EndEval keep{};
   for (size_t c = 0; c < corners.size(); c++)
-    evalEndpoint((int)c, endPin, [&](const EndEval& e) {
+    if (pathCorner < 0 || pathCorner == (int)c) evalEndpoint((int)c, endPin, [&](const EndEval& e) {
       if (e.mm != mm || e.slack >= best) return;
       if (onlyExc >= 0 && !matchExc(sdc.exceptions[onlyExc], onlyExc, tags_[e.data->tag], endPin, e.rf, e.captureEdge)) return;
       best = e.slack; keep = e; found = true;
@@ -1778,14 +1780,21 @@ bool Sta::worstPathTo(int endPin, int mm, TimingPath& p, int onlyExc) {
 
 std::vector<TimingPath> Sta::findPaths(int mm, int count, double limit, const std::function<bool(const TimingPath&)>& filter, int) {
   update();
-  std::vector<int> v;
-  for (int p : endpoints_) if (epSlack_[p][mm] < kUnset / 2 && epSlack_[p][mm] <= limit) v.push_back(p);
-  std::sort(v.begin(), v.end(), [&](int a, int b) { return epSlack_[a][mm] != epSlack_[b][mm] ? epSlack_[a][mm] < epSlack_[b][mm] : a < b; });
+  std::vector<std::pair<float, int>> v;
+  for (int p : endpoints_) {
+    float s = epSlack_[p][mm];
+    if (pathCorner >= 0 && corners.size() > 1 && s < kUnset / 2) {
+      s = kUnset;
+      evalEndpoint(pathCorner, p, [&](const EndEval& e) { if (e.mm == mm) s = std::min(s, (float)e.slack); });
+    }
+    if (s < kUnset / 2 && s <= limit) v.push_back({s, p});
+  }
+  std::sort(v.begin(), v.end());
   std::vector<TimingPath> out;
-  for (int p : v) {
+  for (auto& x : v) {
     if ((int)out.size() >= count) break;
     TimingPath t;
-    if (!worstPathTo(p, mm, t)) continue;
+    if (!worstPathTo(x.second, mm, t)) continue;
     if (filter && !filter(t)) continue;
     out.push_back(std::move(t));
   }
