@@ -104,11 +104,11 @@ class Gen {
       int bw = box.w(), bh = box.h();
       a.cols = bw >= a.cw ? (bw - a.cw) / a.px + 1 : 1;
       a.rows = bh >= a.ch ? (bh - a.ch) / a.py + 1 : 1;
-      auto fits = [&](const Rect& R, int ex, int ey) { return Rect(c.x - a.w() / 2 - ex, c.y - a.h() / 2 - ey, c.x - a.w() / 2 + a.w() + ex, c.y - a.h() / 2 + a.h() + ey); (void)R; };
-      auto ok = [&](const Rect& R, int ex, int ey) { return R.contains(fits(R, ex, ey)); };
+      auto pad = [&](int ex, int ey) { return Rect(c.x - a.w() / 2 - ex, c.y - a.h() / 2 - ey, c.x - a.w() / 2 + a.w() + ex, c.y - a.h() / 2 + a.h() + ey); };
+      auto ok = [&](const Rect& R, int ex, int ey) { return R.contains(pad(ex, ey)); };
       while (a.cols > 1 && ((limB && !ok(lowR, a.ebx, a.eby)) || (limT && !ok(highR, a.etx, a.ety)))) {
         // Shrink in the direction that does not fit.
-        Rect pb = fits(lowR, a.ebx, a.eby), pt = fits(highR, a.etx, a.ety);
+        Rect pb = pad(a.ebx, a.eby), pt = pad(a.etx, a.ety);
         bool x = (limB && (pb.lx < lowR.lx || pb.hx > lowR.hx)) || (limT && (pt.lx < highR.lx || pt.hx > highR.hx));
         if (x) a.cols--; else break;
       }
@@ -289,7 +289,7 @@ void generatePdn(Db& db, const Pdn& P) {
   };
 
   // Rings.
-  Rect ringIn = db.core, ringOut = db.core;
+  Rect ringOut = db.core;
   for (auto& gr : P.grids)
     for (auto& R : gr.rings) {
       const Layer &LH = T.layers[R.layerH], &LV = T.layers[R.layerV];
@@ -307,7 +307,6 @@ void generatePdn(Db& db, const Pdn& P) {
         ringOut.merge(out);
       }
     }
-  (void)ringIn;
 
   for (auto& gr : P.grids) {
     if (gr.macro) continue;

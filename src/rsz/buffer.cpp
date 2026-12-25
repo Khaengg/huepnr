@@ -49,7 +49,9 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
     if (u >= 0) {
       Point a = T.pts[T.parent[v]], b = T.pts[v];
       int64_t len = manhattan(a, b);
-      int k = step_ > 0 ? (int)std::min<int64_t>(40, (int64_t)(len / step_)) : 0;
+      double step = step_;
+      if (o.maxWire > 0 && (step <= 0 || step > o.maxWire * db_.tech.dbu / 3)) step = o.maxWire * db_.tech.dbu / 3;
+      int k = step > 0 ? (int)std::min<int64_t>(40, (int64_t)(len / step)) : 0;
       // Walk along x first, then y.
       for (int i = 1; i <= k; i++) {
         int64_t t = len * i / (k + 1);
@@ -109,7 +111,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
     std::vector<int> k;
     for (int x : v) {
       bool dom = false;
-      for (int y : k) if (O[y].eff >= O[x].eff && O[y].wire <= O[x].wire && O[y].fan <= O[x].fan) { dom = true; break; }
+      for (int y : k) if (O[y].eff >= O[x].eff && O[y].wire <= O[x].wire && O[y].fan <= O[x].fan && (maxWire <= 0 || O[y].len <= O[x].len)) { dom = true; break; }
       if (!dom) k.push_back(x);
     }
     if (k.size() > kKeep) {
@@ -141,7 +143,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
       Opt x{};
       x.cap = (float)std::max(sta_.pinCap(p, 0), sta_.pinCap(p, 1));
       x.req = (float)q;
-      x.area = 0; x.wire = 0; x.fan = 1; x.buf = -1; x.node = v; x.a = x.b = -1;
+      x.area = 0; x.wire = 0; x.len = 0; x.fan = 1; x.buf = -1; x.node = v; x.a = x.b = -1;
       x.eff = (float)effOf(x.req, 0);
       O.push_back(x);
       cur.push_back((int)O.size() - 1);
@@ -156,6 +158,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
         x.cap += (float)cw;
         x.req -= (float)(kWire * el);
         x.wire += (float)el;
+        x.len += (float)len;
         x.eff = (float)effOf(x.req, x.area);
         if (x.cap > 1.05 * capHard && L[c].size() > 1 && i != L[c][0]) continue;
         x.buf = -1; x.node = v; x.a = i; x.b = -1;
@@ -171,6 +174,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
         x.req = std::min(a.req, b.req);
         x.area = a.area + b.area;
         x.wire = std::max(a.wire, b.wire);
+        x.len = a.len + b.len;
         x.fan = a.fan + b.fan;
         x.eff = (float)effOf(x.req, x.area);
         x.buf = -1; x.node = v; x.a = i; x.b = j;
@@ -191,7 +195,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
           const Opt& x = O[cur[i]];
           if (x.buf >= 0 && x.node == v) continue;  // two in a row at one place
           if (B.maxCap > 0 && x.cap > B.maxCap * cm) continue;
-          if (x.fan > fanMax) continue;
+          if (x.fan > fanMax || (maxWire > 0 && x.len > maxWire)) continue;
           double dl, sl;
           B.eval(x.cap, dl, sl);
           double far = slewScale * x.wire;
@@ -201,14 +205,13 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
         }
         if (best < 0) continue;
         Opt x{};
-        x.cap = (float)B.cin; x.req = (float)bq; x.area = O[best].area + (float)B.area; x.wire = 0; x.fan = 1;
+        x.cap = (float)B.cin; x.req = (float)bq; x.area = O[best].area + (float)B.area; x.wire = 0; x.len = 0; x.fan = 1;
         x.eff = (float)be; x.buf = (int)k; x.node = v; x.a = best; x.b = -1;
         O.push_back(x);
         cur.push_back((int)O.size() - 1);
       }
       prune(cur);
     }
-    (void)maxWire;
     L[v] = std::move(cur);
   }
 
@@ -229,7 +232,7 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
       double dl = 0, sl = 0;
       if (lc) dl = sta_.cellDelay(*lc, op, inSlew, x.cap, &sl);
       double far = slewScale * x.wire, sk = std::sqrt(sl * sl + far * far);
-      double viol = std::max(0.0, x.cap / lim - 1) + (slewMax < kUnset / 2 ? std::max(0.0, sk / slewMax - 1) : 0) + std::max(0.0, x.fan / fanMax - 1);
+      double viol = std::max(0.0, x.cap / lim - 1) + (slewMax < kUnset / 2 ? std::max(0.0, sk / slewMax - 1) : 0) + std::max(0.0, x.fan / fanMax - 1) + (maxWire > 0 ? std::max(0.0, x.len / maxWire - 1) : 0);
       double q = x.req - dl;
       double e = effOf(q, x.area + extra);
       if (viol < bestViol - 1e-6 || (viol <= bestViol + 1e-6 && e > be)) {

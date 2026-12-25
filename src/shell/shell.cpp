@@ -90,11 +90,46 @@ struct Cmd {
 };
 static std::map<std::string, Cmd>& table() { static std::map<std::string, Cmd> t; return t; }
 
+// Names of the positional arguments for the usage texts and docs/COMMANDS.md.
+static const char* positional(const std::string& cmd) {
+  static const std::map<std::string, const char*> t = {
+    // files
+    {"read_lef", "file"}, {"read_def", "file"}, {"read_guides", "file"}, {"read_lib", "file"}, {"read_liberty", "file"}, {"read_sdc", "file"},
+    {"read_spef", "file"}, {"read_verilog", "file"}, {"write_cdl", "file"}, {"write_def", "file"}, {"write_gds", "file"}, {"write_guides", "file"},
+    {"write_html", "file"}, {"write_metrics", "file"}, {"write_sdc", "file"}, {"write_spef", "file"}, {"write_verilog", "file"}, {"save_image", "file"},
+    {"log_file", "[file]"},
+    // netlist
+    {"link_design", "top"}, {"current_design", "[name]"}, {"connect_pin", "net pin"}, {"disconnect_pin", "[net] pin"}, {"delete_instance", "instances"},
+    {"delete_net", "nets"}, {"make_instance", "name lib_cell"}, {"make_net", "name"}, {"place_inst", "instance x y [orient]"},
+    {"replace_cell", "instance lib_cell"}, {"size_cell", "instance lib_cell"},
+    // queries
+    {"get_cells", "[patterns]"}, {"get_clocks", "[patterns]"}, {"get_lib_cells", "[patterns]"}, {"get_lib_pins", "patterns"}, {"get_nets", "[patterns]"},
+    {"get_pins", "[patterns]"}, {"get_ports", "[patterns]"}, {"get_property", "object property"}, {"get_attribute", "object property"},
+    {"filter_collection", "objects expression"}, {"report_net", "net"},
+    // constraints
+    {"create_clock", "[ports]"}, {"create_generated_clock", "pin"}, {"define_corners", "names"}, {"set_case_analysis", "0|1 pins"},
+    {"set_clock_latency", "time clocks"}, {"set_clock_sense", "pins"}, {"set_sense", "pins"}, {"set_clock_transition", "time clocks"},
+    {"set_clock_uncertainty", "time [clocks]"}, {"set_disable_timing", "cells_or_pins"}, {"set_dont_touch", "cells_or_nets [true|false]"},
+    {"set_dont_use", "lib_cells"}, {"unset_dont_use", "lib_cells"}, {"set_drive", "resistance ports"}, {"set_driving_cell", "ports"},
+    {"set_input_delay", "time ports"}, {"set_output_delay", "time ports"}, {"set_input_transition", "time ports"}, {"set_load", "capacitance ports"},
+    {"set_max_capacitance", "capacitance [pins]"}, {"set_max_fanout", "fanout [ports]"}, {"set_max_transition", "time [clocks_or_pins]"},
+    {"set_max_delay", "time"}, {"set_min_delay", "time"}, {"set_multicycle_path", "cycles"}, {"set_propagated_clock", "clocks"},
+    {"unset_propagated_clock", "clocks"}, {"set_timing_derate", "factor [current_design]"},
+    // physical design
+    {"make_tracks", "[layer]"}, {"insert_tiecells", "tie_cell/pin [tie_cell/pin]"}, {"filler_placement", "lib_cells"},
+    {"repair_antennas", "diode_cell"}, {"set_global_routing_layer_adjustment", "layer[-layer] share"},
+    // shell
+    {"help", "[pattern]"}, {"redirect", "[file] script"}, {"set_thread_count", "count"}};
+  auto it = t.find(cmd);
+  return it == t.end() ? "..." : it->second;
+}
+
 static std::string usage(const Cmd& c) {
   std::string s = c.name;
+  if (c.maxPos != 0 && !strcmp(positional(c.name), "...")) return s + " ...";  // accepted, but the arguments have no meaning
   for (auto& f : c.flags) if (!c.noEffect.count(f)) s += " [" + f + "]";
   for (auto& k : c.keys) if (!c.noEffect.count(k)) s += " [" + k + " value]";
-  if (c.maxPos != 0) s += c.minPos > 0 ? " args" : " [args]";
+  if (c.maxPos != 0) s += std::string(" ") + positional(c.name);
   return s;
 }
 

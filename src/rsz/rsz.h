@@ -82,7 +82,7 @@ class Resizer {
   double minDelay_ = 0;  // of the fastest hold buffer
 
   // --- buffering
-  struct Opt { float cap, eff, req, area, wire; int fan; int buf, node, a, b; };
+  struct Opt { float cap, eff, req, area, wire, len; int fan; int buf, node, a, b; };  // wire: delay, len: length in um up to the next buffers
   struct Plan { bool ok = false; double slack = 0, area = 0; int root = -1; std::vector<Opt> opt; std::vector<Point> at; std::vector<int> pin; int driver = -1; };  // driver: master for the driving cell
   enum Mode { DRV, TIMING };
   // Best buffer tree for a net. For DRV the cheapest tree within the limits, for TIMING the one with

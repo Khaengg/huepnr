@@ -34,6 +34,30 @@ check "fanout violations before" [expr {[drv_violations -max_fanout] > 0}]
 repair_design
 same "limit violations" [drv_violations] 0
 
+# Long wires are cut. The extent of a net is a lower bound of its length.
+proc widest_net {} {
+  set m 0
+  foreach n [get_nets *] {
+    if {[get_property $n full_name] eq "clk"} continue
+    set x {}
+    set y {}
+    foreach p [concat [get_pins -quiet -of_objects $n] [get_ports -quiet -of_objects $n]] {
+      lassign [get_property $p bbox] a b c d
+      lappend x [expr {($a + $c) / 2}]
+      lappend y [expr {($b + $d) / 2}]
+    }
+    if {[llength $x] < 2} continue
+    set x [lsort -real $x]
+    set y [lsort -real $y]
+    set w [expr {[lindex $x end] - [lindex $x 0] + [lindex $y end] - [lindex $y 0]}]
+    if {$w > $m} { set m $w }
+  }
+  return $m
+}
+check "nets wider than 20 um before: [widest_net]" [expr {[widest_net] > 25}]
+repair_design -max_wire_length 20
+check "widest net after repair_design -max_wire_length 20: [widest_net]" [expr {[widest_net] <= 21}]
+
 clock_tree_synthesis
 set_propagated_clock [all_clocks]
 detailed_placement

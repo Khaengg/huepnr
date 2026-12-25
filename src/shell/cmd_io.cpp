@@ -181,7 +181,7 @@ void registerIo() {
   addCmd("delete_net", "design", "delete nets", {}, {}, 1, 1, [](Args& a) { for (int n : resolveNets(a.pos[0])) db().deleteNet(n); sta().invalidate(); });
   addCmd("connect_pin", "design", "connect a pin to a net", {}, {}, 2, 2, [](Args& a) { auto n = resolveNets(a.pos[0]); if (n.empty()) return; for (int p : resolvePins(a.pos[1])) db().connect(p, n[0]); sta().invalidate(); });
   addCmd("disconnect_pin", "design", "disconnect a pin", {}, {}, 1, 2, [](Args& a) { for (int p : resolvePins(a.pos.back())) db().disconnect(p); sta().invalidate(); });
-  addCmd("place_inst", "design", "place an instance: name x y ?orient?", {}, {"-fixed"}, 3, 4, [](Args& a) {
+  addCmd("place_inst", "design", "place an instance; x and y are its lower left corner in um", {}, {"-fixed"}, 3, 4, [](Args& a) {
     Orient o = Orient::N;
     if (a.pos.size() > 3 && !parseOrient(a.pos[3], o)) throw Error("bad orientation " + a.pos[3]);
     for (int i : resolveInsts(a.pos[0])) {

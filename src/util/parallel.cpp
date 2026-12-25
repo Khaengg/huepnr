@@ -103,4 +103,10 @@ void parallelDynamic(int n, const std::function<void(int, int)>& fn, int grain) 
   });
 }
 
+void parallelBlocks(int n, const std::function<void(int, int, int)>& fn, int minPerBlock) {
+  if (n <= 0) return;
+  const int k = std::min(kBlocks, std::max(1, n / std::max(1, minPerBlock)));
+  parallelDynamic(k, [&](int i, int) { fn((int)((int64_t)n * i / k), (int)((int64_t)n * (i + 1) / k), i); });
+}
+
 }  // namespace hue

@@ -83,7 +83,7 @@ void GlobalRouter::setup(const GrtOptions& o) {
       int a = std::max(0, (int)std::ceil((double)(lo - tg->start) / tg->step)), b = std::min(tg->count - 1, (int)std::floor((double)(hi - tg->start) / tg->step));
       for (int k = a; k <= b; k++) iv[k].emplace_back(H ? r.lx : r.ly, H ? r.hx : r.hy);
     }
-    double adj = L.adjust > 0 ? L.adjust : l == opt_.minLevel ? 0.3 : 0.15;
+    double adj = L.adjust >= 0 ? L.adjust : l == opt_.minLevel ? 0.3 : 0.15;
     share_[l] = (float)adj;
     int len = H ? nx_ : ny_;
     for (int k = 0; k < tg->count; k++) {

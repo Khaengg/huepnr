@@ -714,7 +714,7 @@ void DRouter::makeAccess() {
     }
   }
   apS_.index(db_);
-  for (Kind f : {kRouted, kReserved, kHistory}) ap_[f].assign(id + 1, 0);
+  for (Kind f : {kRouted, kReserved, kHistory}) ap_[f].assign((size_t)id + 1, 0);
   int64_t sum = 0;
   int one = 0;
   noAccess_ = 0;
@@ -810,6 +810,17 @@ bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
   std::vector<int> pins;
   for (int p : N.pins) if (!aps_[p].empty()) pins.push_back(p);
   if (pins.size() < 2) { N.routed = N.pins.size() < 2; return N.routed; }
+  auto fit = opt_.fences.find(n);
+  const bool hasFence = fit != opt_.fences.end() && !allowHard;
+  // The move from tile a to its neighbour b crosses a fence. Tiles that the area touches count as inside.
+  auto fenced = [&](int l, int ax, int ay, int bx, int by) {
+    auto in = [&](const DrtOptions::Fence& f, int x, int y) {
+      const Rect t(db_.die.lx + x * tile_, db_.die.ly + y * tile_, db_.die.lx + (x + 1) * tile_, db_.die.ly + (y + 1) * tile_);
+      return std::any_of(f.area.begin(), f.area.end(), [&](const Rect& r) { return r.overlaps(t); });
+    };
+    for (auto& f : fit->second) if (l <= f.maxLevel && in(f, ax, ay) != in(f, bx, by)) return true;
+    return false;
+  };
   // Start from the pin closest to the middle, which keeps early paths short.
   {
     int64_t sx = 0, sy = 0;
@@ -919,7 +930,12 @@ bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
         int k2;
         float f2 = fac;
         if (g.cg[c2] == g.cg[e.c]) k2 = k + (c2 - e.c);
-        else { k2 = loc(s, e.l, e.t, c2); if (k2 < 0) return; f2 = facAt(s, e.l, e.t, c2); }
+        else {
+          if (hasFence && (g.H ? fenced(e.l, g.cg[e.c], g.tg[e.t], g.cg[c2], g.tg[e.t]) : fenced(e.l, g.tg[e.t], g.cg[e.c], g.tg[e.t], g.cg[c2]))) return;
+          k2 = loc(s, e.l, e.t, c2);
+          if (k2 < 0) return;
+          f2 = facAt(s, e.l, e.t, c2);
+        }
         float cost = len * f2;
         const uint8_t* x = C_[w].w;
         if (any(x)) {
@@ -932,6 +948,7 @@ bool DRouter::routeNet(int n, Scratch& s, int grow, bool allowHard) {
       if (e.c + 1 < g.nc && from != 2) wire(q, e.c + 1, 1);
       if (e.c > 0 && from != 1) wire(q - 1, e.c - 1, 2);
       auto jog = [&](size_t j, int t2, uint8_t dir) {
+        if (hasFence && g.tg[t2] != g.tg[e.t] && (g.H ? fenced(e.l, g.cg[e.c], g.tg[e.t], g.cg[e.c], g.tg[t2]) : fenced(e.l, g.tg[e.t], g.cg[e.c], g.tg[t2], g.cg[e.c]))) return;
         float len = (float)std::abs(g.T[t2] - g.T[e.t]);
         float cost = len * kJog * fac;
         const uint8_t* x = C_[j].j;

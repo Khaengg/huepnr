@@ -87,6 +87,7 @@ class DefReader {
     db_.placeRev++; db_.routeRev++; db_.netlistRev++;
   }
   int nComp = 0, nNet = 0, nPin = 0;
+  int otherExt_ = 0;  // wires whose ends do not extend by half of the width
 
  private:
   Db& db_;
@@ -369,6 +370,7 @@ class DefReader {
         else break;
       }
       Point cur;
+      int curExt = -1;  // extension of the wire at cur, -1 = not given
       bool have = false;
       int curLayer = layer;
       for (;;) {
@@ -381,21 +383,25 @@ class DefReader {
           if (b != "*") q.y = c(atof(b.c_str()));
           int ext = -1;
           if (lx_.peek() != ")") ext = c(lx_.num());
-          (void)ext;
           lx_.expect(")");
           if (have && q != cur) {
             if (special) {
               int h = width / 2;
               Rect r(std::min(cur.x, q.x), std::min(cur.y, q.y), std::max(cur.x, q.x), std::max(cur.y, q.y));
               if (cur.y == q.y) { r.ly -= h; r.hy += width - h; } else { r.lx -= h; r.hx += width - h; }
+              const int e0 = std::max(0, curExt), e1 = std::max(0, ext);
+              if (cur.y == q.y) { r.lx -= cur.x < q.x ? e0 : e1; r.hx += cur.x < q.x ? e1 : e0; }
+              else { r.ly -= cur.y < q.y ? e0 : e1; r.hy += cur.y < q.y ? e1 : e0; }
               N.swires.push_back({curLayer, r, kind});
             } else {
               Wire w;
               w.layer = curLayer; w.a = cur; w.b = q; w.width = width;
               N.wires.push_back(w);
+              otherExt_ += (curExt >= 0 && curExt != width / 2) || (ext >= 0 && ext != width / 2);
             }
           }
           cur = q;
+          curExt = ext;
           have = true;
         } else if (t == "NEW" || t == "+" || t == ";") break;
         else if (t == "MASK") { lx_.next(); lx_.next(); }
@@ -424,6 +430,7 @@ class DefReader {
               else N.vias.push_back({it->second, p});
             }
           curLayer = V.bot == curLayer ? V.top : V.bot;
+          curExt = -1;
         }
       }
       if (!special) N.routed = true;
@@ -441,6 +448,7 @@ void readDef(Db& db, const std::string& file, bool floorplanOnly) {
   int nn = 0;
   for (auto& n : db.nets) nn += !n.dead;
   info("DEF", 1, "%s: %d components, %d pins, %d nets, %.2fs", file.substr(file.rfind('/') + 1).c_str(), r.nComp, r.nPin, nn, t.sec());
+  if (r.otherExt_) warn("DEF", 11, "%d wires end with another extension than half of their width, which is what this tool assumes", r.otherExt_);
 }
 
 // A wire may run across a pin of its net and end somewhere else. Some readers look for pins only at the

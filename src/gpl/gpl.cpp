@@ -87,11 +87,11 @@ void Placer::buildNets() {
     const Net& N = db.nets[n];
     if (N.dead || isPG(N.use) || N.use == Use::TIEOFF || N.pins.size() < 2 || (int)N.pins.size() > hugeNet) continue;
     size_t from = pins.size();
-    bool mov = false, io = false;
+    bool mov = false;
     for (int p : N.pins) {
       const Pin& P = db.pins[p];
       NPin q;
-      if (P.inst < 0) { io = true; if (opt.skipIo || !db.ports[P.term].placed) continue; }
+      if (P.inst < 0) { if (opt.skipIo || !db.ports[P.term].placed) continue; }
       if (P.inst >= 0 && nodeOf[P.inst] >= 0) {
         // Pin offset from the cell centre in the unflipped orientation.
         const Macro& m = db.macOf(P.inst);
@@ -112,7 +112,6 @@ void Placer::buildNets() {
       pins.push_back(q);
       pinDb.push_back(p);
     }
-    (void)io;
     if (!mov || pins.size() - from < 2) { pins.resize(from); pinDb.resize(from); continue; }
     netOf.push_back((int)n);
     netStart.push_back((int)pins.size());
@@ -199,8 +198,8 @@ void Placer::makeFillers() {
 }
 
 double Placer::hpwl(const std::vector<float>& x, const std::vector<float>& y) {
-  std::vector<double> part(threadCount(), 0);
-  parallelChunks((int)netOf.size(), [&](int b, int e, int t) {
+  std::vector<double> part(kBlocks, 0);
+  parallelBlocks((int)netOf.size(), [&](int b, int e, int t) {
     double s = 0;
     for (int n = b; n < e; n++) {
       float lx = 1e30f, hx = -1e30f, ly = 1e30f, hy = -1e30f;
@@ -266,7 +265,7 @@ double Placer::wirelength(const std::vector<float>& x, const std::vector<float>&
 // Fills rho and the field; returns the overflow ratio. Gradients point uphill.
 double Placer::density(const std::vector<float>& x, const std::vector<float>& y, std::vector<float>* gx, std::vector<float>* gy) {
   size_t nb = (size_t)nx * ny;
-  int T = threadCount();
+  const int T = kBlocks;
   static thread_local std::vector<std::vector<float>> gridA, gridM;
   gridA.resize(T);
   gridM.resize(T);
@@ -277,7 +276,7 @@ double Placer::density(const std::vector<float>& x, const std::vector<float>& y,
     k = w[i] * infl[i] * h[i] / (cw * ch);
     lx = x[i] - cw / 2; hx = lx + cw; ly = y[i] - ch / 2; hy = ly + ch;
   };
-  parallelChunks(nNode, [&](int b, int e, int t) {
+  parallelBlocks(nNode, [&](int b, int e, int t) {
     auto &A = GA[t], &M = GM[t];
     A.assign(nb, 0);
     M.assign(nb, 0);
@@ -301,7 +300,7 @@ double Placer::density(const std::vector<float>& x, const std::vector<float>& y,
   double over = 0;
   float ba = bw * bh, inv = 1 / ba;
   std::vector<double> part(T, 0);
-  parallelChunks((int)nb, [&](int b, int e, int t) {
+  parallelBlocks((int)nb, [&](int b, int e, int t) {
     double s = 0;
     for (int i = b; i < e; i++) {
       float a = 0, m = 0;
@@ -488,7 +487,7 @@ void Placer::run() {
   clampPos(px, py);
   grad(px, py, ngx, ngy);
   double step = dist(vx, vy, px, py) / std::max(1e-12, dist(gx, gy, ngx, ngy));
-  double ak = 1, prevHpwl = hpwl(ux, uy), bestOver = 1e9, bestHpwl = 0;
+  double ak = 1, prevHpwl = hpwl(ux, uy), bestOver = 1e9;
   std::vector<float> bestX, bestY;
   double hpRef = 0;
   int timingStage = 0, congStage = 0, pinStage = 0;
@@ -537,7 +536,7 @@ void Placer::run() {
     mu = std::max(0.95, std::min(1.05, mu));
     lambda *= mu;
     prevHpwl = hp;
-    if (ov < bestOver && ov < 0.3) { bestOver = ov; bestHpwl = hp; bestX = ux; bestY = uy; diverge = 0; }
+    if (ov < bestOver && ov < 0.3) { bestOver = ov; bestX = ux; bestY = uy; diverge = 0; }
     else if (ov < 0.3) diverge++;
     bool restart = false;
     if (opt.movePins && pinStage < 9 && ov < pOv[pinStage]) {
@@ -564,7 +563,7 @@ void Placer::run() {
     if (diverge > 60 && ov > bestOver * 1.5) { warn("GPL", 12, "placement started to diverge, keeping the best solution (overflow %.3f)", bestOver); ux = bestX; uy = bestY; break; }
     if (!std::isfinite(hp)) fail("GPL", 13, "placement diverged");
   }
-  if (it >= opt.maxIter && bestOver < 1e8) { ux = bestX; uy = bestY; (void)bestHpwl; }
+  if (it >= opt.maxIter && bestOver < 1e8) { ux = bestX; uy = bestY; }
   writeBack(ux, uy);
   double fin = hpwl(ux, uy);
   if (opt.verbose) out("%6d  %8.3f  %12.1f  %12.3g", it, density(ux, uy, nullptr, nullptr), fin * um, lambda);

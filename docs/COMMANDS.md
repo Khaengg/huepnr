@@ -39,7 +39,7 @@ Without effect: `-apply_ndr`, `-branching_point_buffers_distance`, `-clustering_
 Define a clock.
 
 ```
-create_clock [-add] [-name value] [-period value] [-waveform value] [-comment value] [args]
+create_clock [-add] [-name value] [-period value] [-waveform value] [-comment value] [ports]
 ```
 
 ### `create_generated_clock`
@@ -47,7 +47,7 @@ create_clock [-add] [-name value] [-period value] [-waveform value] [-comment va
 Define a clock derived from another clock.
 
 ```
-create_generated_clock [-invert] [-add] [-name value] [-source value] [-master_clock value] [-divide_by value] [-multiply_by value] [-edges value] [-duty_cycle value] [-comment value] args
+create_generated_clock [-invert] [-add] [-name value] [-source value] [-master_clock value] [-divide_by value] [-multiply_by value] [-edges value] [-duty_cycle value] [-comment value] pin
 ```
 
 Without effect: `-combinational`
@@ -57,7 +57,7 @@ Without effect: `-combinational`
 Name of the design.
 
 ```
-current_design [args]
+current_design [name]
 ```
 
 ### `group_path`
@@ -75,7 +75,7 @@ Without effect: `-critical_range`, `-weight`
 Read timing constraints.
 
 ```
-read_sdc [-echo] args
+read_sdc [-echo] file
 ```
 
 ### `reset_constraints`
@@ -99,7 +99,7 @@ reset_path [-setup] [-hold] [-rise] [-fall] [-from value] [-rise_from value] [-f
 Constant logic value at pins.
 
 ```
-set_case_analysis args
+set_case_analysis 0|1 pins
 ```
 
 ### `set_clock_gating_check`
@@ -107,7 +107,7 @@ set_case_analysis args
 Not supported, a warning says what happens instead.
 
 ```
-set_clock_gating_check [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_clock_gating_check ...
 ```
 
 ### `set_clock_groups`
@@ -125,7 +125,7 @@ Without effect: `-allow_paths`
 Ideal network or source latency.
 
 ```
-set_clock_latency [-source] [-rise] [-fall] [-min] [-max] [-early] [-late] [-clock value] args
+set_clock_latency [-source] [-rise] [-fall] [-min] [-max] [-early] [-late] [-clock value] time clocks
 ```
 
 ### `set_clock_sense`
@@ -133,7 +133,7 @@ set_clock_latency [-source] [-rise] [-fall] [-min] [-max] [-early] [-late] [-clo
 End clocks at pins with -stop_propagation.
 
 ```
-set_clock_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock_leaf] [-type value] [-clocks value] [-pulse value] args
+set_clock_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock_leaf] [-type value] [-clocks value] [-pulse value] pins
 ```
 
 ### `set_clock_transition`
@@ -141,7 +141,7 @@ set_clock_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock
 Transition time of ideal clocks.
 
 ```
-set_clock_transition [-rise] [-fall] [-min] [-max] args
+set_clock_transition [-rise] [-fall] [-min] [-max] time clocks
 ```
 
 ### `set_clock_uncertainty`
@@ -149,7 +149,7 @@ set_clock_transition [-rise] [-fall] [-min] [-max] args
 Clock uncertainty.
 
 ```
-set_clock_uncertainty [-setup] [-hold] [-rise] [-fall] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] args
+set_clock_uncertainty [-setup] [-hold] [-rise] [-fall] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] time [clocks]
 ```
 
 ### `set_data_check`
@@ -157,7 +157,7 @@ set_clock_uncertainty [-setup] [-hold] [-rise] [-fall] [-from value] [-to value]
 Not supported, a warning says what happens instead.
 
 ```
-set_data_check [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_data_check ...
 ```
 
 ### `set_disable_timing`
@@ -165,7 +165,7 @@ set_data_check [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min
 Disable timing arcs.
 
 ```
-set_disable_timing [-from value] [-to value] args
+set_disable_timing [-from value] [-to value] cells_or_pins
 ```
 
 ### `set_dont_touch`
@@ -173,7 +173,7 @@ set_disable_timing [-from value] [-to value] args
 Keep cells or nets unchanged.
 
 ```
-set_dont_touch args
+set_dont_touch cells_or_nets [true|false]
 ```
 
 ### `set_dont_use`
@@ -181,7 +181,7 @@ set_dont_touch args
 Keep library cells away from the optimizer.
 
 ```
-set_dont_use args
+set_dont_use lib_cells
 ```
 
 ### `set_drive`
@@ -189,7 +189,7 @@ set_dont_use args
 Drive resistance of input ports.
 
 ```
-set_drive [-rise] [-fall] [-min] [-max] args
+set_drive [-rise] [-fall] [-min] [-max] resistance ports
 ```
 
 ### `set_driving_cell`
@@ -197,7 +197,7 @@ set_drive [-rise] [-fall] [-min] [-max] args
 Library cell that drives input ports.
 
 ```
-set_driving_cell [-rise] [-fall] [-min] [-max] [-dont_scale] [-lib_cell value] [-cell value] [-library value] [-pin value] [-from_pin value] [-input_transition_rise value] [-input_transition_fall value] args
+set_driving_cell [-rise] [-fall] [-min] [-max] [-dont_scale] [-lib_cell value] [-cell value] [-library value] [-pin value] [-from_pin value] [-input_transition_rise value] [-input_transition_fall value] ports
 ```
 
 Without effect: `-multiply_by`, `-no_design_rule`
@@ -217,7 +217,7 @@ Without effect: `-reset_path`
 Accepted, has no meaning here.
 
 ```
-set_fix_hold [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_fix_hold ...
 ```
 
 ### `set_hierarchy_separator`
@@ -225,7 +225,7 @@ set_fix_hold [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min v
 Accepted, has no meaning here.
 
 ```
-set_hierarchy_separator [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_hierarchy_separator ...
 ```
 
 ### `set_ideal_latency`
@@ -233,7 +233,7 @@ set_hierarchy_separator [-high] [-low] [-rise] [-fall] [-no_propagate] [-max val
 Not supported, a warning says what happens instead.
 
 ```
-set_ideal_latency [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_ideal_latency ...
 ```
 
 ### `set_ideal_network`
@@ -241,7 +241,7 @@ set_ideal_latency [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-
 Not supported, a warning says what happens instead.
 
 ```
-set_ideal_network [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_ideal_network ...
 ```
 
 ### `set_ideal_transition`
@@ -249,7 +249,7 @@ set_ideal_network [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-
 Not supported, a warning says what happens instead.
 
 ```
-set_ideal_transition [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_ideal_transition ...
 ```
 
 ### `set_input_delay`
@@ -257,7 +257,7 @@ set_ideal_transition [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value]
 External delay before an input port.
 
 ```
-set_input_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-network_latency_included] [-source_latency_included] [-clock value] [-reference_pin value] args
+set_input_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-network_latency_included] [-source_latency_included] [-clock value] [-reference_pin value] time ports
 ```
 
 ### `set_input_transition`
@@ -265,7 +265,7 @@ set_input_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-netwo
 Transition time at input ports.
 
 ```
-set_input_transition [-rise] [-fall] [-min] [-max] args
+set_input_transition [-rise] [-fall] [-min] [-max] time ports
 ```
 
 ### `set_load`
@@ -273,7 +273,7 @@ set_input_transition [-rise] [-fall] [-min] [-max] args
 External load on ports.
 
 ```
-set_load [-pin_load] [-wire_load] [-min] [-max] [-rise] [-fall] args
+set_load [-pin_load] [-wire_load] [-min] [-max] [-rise] [-fall] capacitance ports
 ```
 
 Without effect: `-subtract_pin_load`
@@ -283,7 +283,7 @@ Without effect: `-subtract_pin_load`
 Not supported, a warning says what happens instead.
 
 ```
-set_logic_dc [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_logic_dc ...
 ```
 
 ### `set_max_area`
@@ -291,7 +291,7 @@ set_logic_dc [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min v
 Accepted, has no meaning here.
 
 ```
-set_max_area [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_max_area ...
 ```
 
 ### `set_max_capacitance`
@@ -299,7 +299,7 @@ set_max_area [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min v
 Capacitance limit of the design or of pins.
 
 ```
-set_max_capacitance args
+set_max_capacitance capacitance [pins]
 ```
 
 ### `set_max_delay`
@@ -307,7 +307,7 @@ set_max_capacitance args
 Maximum delay of paths.
 
 ```
-set_max_delay [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] args
+set_max_delay [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] time
 ```
 
 Without effect: `-datapath_only`, `-ignore_clock_latency`
@@ -317,7 +317,7 @@ Without effect: `-datapath_only`, `-ignore_clock_latency`
 Accepted, has no meaning here.
 
 ```
-set_max_dynamic_power [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_max_dynamic_power ...
 ```
 
 ### `set_max_fanout`
@@ -325,7 +325,7 @@ set_max_dynamic_power [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value
 Fanout limit of the design or of input ports.
 
 ```
-set_max_fanout args
+set_max_fanout fanout [ports]
 ```
 
 ### `set_max_leakage_power`
@@ -333,7 +333,7 @@ set_max_fanout args
 Accepted, has no meaning here.
 
 ```
-set_max_leakage_power [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_max_leakage_power ...
 ```
 
 ### `set_max_time_borrow`
@@ -341,7 +341,7 @@ set_max_leakage_power [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value
 Not supported, a warning says what happens instead.
 
 ```
-set_max_time_borrow [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_max_time_borrow ...
 ```
 
 ### `set_max_transition`
@@ -349,7 +349,7 @@ set_max_time_borrow [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] 
 Transition limit of the design, clocks or pins.
 
 ```
-set_max_transition [-clock_path] [-data_path] [-rise] [-fall] args
+set_max_transition [-clock_path] [-data_path] [-rise] [-fall] time [clocks_or_pins]
 ```
 
 ### `set_min_delay`
@@ -357,7 +357,7 @@ set_max_transition [-clock_path] [-data_path] [-rise] [-fall] args
 Minimum delay of paths.
 
 ```
-set_min_delay [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] args
+set_min_delay [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] time
 ```
 
 Without effect: `-ignore_clock_latency`
@@ -367,7 +367,7 @@ Without effect: `-ignore_clock_latency`
 Paths that may take several cycles.
 
 ```
-set_multicycle_path [-setup] [-hold] [-start] [-end] [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] args
+set_multicycle_path [-setup] [-hold] [-start] [-end] [-rise] [-fall] [-from value] [-rise_from value] [-fall_from value] [-to value] [-rise_to value] [-fall_to value] [-through value] [-rise_through value] [-fall_through value] [-comment value] cycles
 ```
 
 Without effect: `-reset_path`
@@ -377,7 +377,7 @@ Without effect: `-reset_path`
 Accepted, has no meaning here.
 
 ```
-set_operating_conditions [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_operating_conditions ...
 ```
 
 ### `set_output_delay`
@@ -385,7 +385,7 @@ set_operating_conditions [-high] [-low] [-rise] [-fall] [-no_propagate] [-max va
 External delay after an output port.
 
 ```
-set_output_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-network_latency_included] [-source_latency_included] [-clock value] [-reference_pin value] args
+set_output_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-network_latency_included] [-source_latency_included] [-clock value] [-reference_pin value] time ports
 ```
 
 ### `set_propagated_clock`
@@ -393,7 +393,7 @@ set_output_delay [-clock_fall] [-rise] [-fall] [-min] [-max] [-add_delay] [-netw
 Use the real clock network delay.
 
 ```
-set_propagated_clock args
+set_propagated_clock clocks
 ```
 
 ### `set_sense`
@@ -401,7 +401,7 @@ set_propagated_clock args
 End clocks at pins with -stop_propagation.
 
 ```
-set_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock_leaf] [-type value] [-clocks value] [-pulse value] args
+set_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock_leaf] [-type value] [-clocks value] [-pulse value] pins
 ```
 
 ### `set_timing_derate`
@@ -409,7 +409,7 @@ set_sense [-stop_propagation] [-positive] [-negative] [-non_unate] [-clock_leaf]
 Scale delays for on-chip variation.
 
 ```
-set_timing_derate [-early] [-late] [-cell_delay] [-net_delay] [-cell_check] [-data] [-clock] [-rise] [-fall] args
+set_timing_derate [-early] [-late] [-cell_delay] [-net_delay] [-cell_check] [-data] [-clock] [-rise] [-fall] factor [current_design]
 ```
 
 ### `set_units`
@@ -425,7 +425,7 @@ set_units [-time value] [-capacitance value] [-resistance value] [-voltage value
 Accepted, has no meaning here.
 
 ```
-set_voltage [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_voltage ...
 ```
 
 ### `set_wire_load_mode`
@@ -433,7 +433,7 @@ set_voltage [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min va
 Accepted, has no meaning here.
 
 ```
-set_wire_load_mode [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_wire_load_mode ...
 ```
 
 ### `set_wire_load_model`
@@ -441,7 +441,7 @@ set_wire_load_mode [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [
 Accepted, has no meaning here.
 
 ```
-set_wire_load_model [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_wire_load_model ...
 ```
 
 ### `set_wire_load_selection_group`
@@ -449,7 +449,7 @@ set_wire_load_model [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] 
 Accepted, has no meaning here.
 
 ```
-set_wire_load_selection_group [-high] [-low] [-rise] [-fall] [-no_propagate] [-max value] [-min value] [-library value] [-name value] [-from value] [-to value] [-rise_from value] [-fall_from value] [-rise_to value] [-fall_to value] [-setup value] [-hold value] [-object_list value] [-analysis_type value] [args]
+set_wire_load_selection_group ...
 ```
 
 ### `unset_dont_use`
@@ -457,7 +457,7 @@ set_wire_load_selection_group [-high] [-low] [-rise] [-fall] [-no_propagate] [-m
 Allow library cells again.
 
 ```
-unset_dont_use args
+unset_dont_use lib_cells
 ```
 
 ### `unset_propagated_clock`
@@ -465,7 +465,7 @@ unset_dont_use args
 Return to ideal clocks.
 
 ```
-unset_propagated_clock args
+unset_propagated_clock clocks
 ```
 
 ### `write_sdc`
@@ -473,7 +473,7 @@ unset_propagated_clock args
 Write the constraints that are in effect.
 
 ```
-write_sdc args
+write_sdc file
 ```
 
 ## Design
@@ -483,7 +483,7 @@ write_sdc args
 Connect a pin to a net.
 
 ```
-connect_pin args
+connect_pin net pin
 ```
 
 ### `core_area`
@@ -499,7 +499,7 @@ core_area
 Delete instances.
 
 ```
-delete_instance args
+delete_instance instances
 ```
 
 ### `delete_net`
@@ -507,7 +507,7 @@ delete_instance args
 Delete nets.
 
 ```
-delete_net args
+delete_net nets
 ```
 
 ### `design_area`
@@ -531,7 +531,7 @@ die_area
 Disconnect a pin.
 
 ```
-disconnect_pin args
+disconnect_pin [net] pin
 ```
 
 ### `make_instance`
@@ -539,7 +539,7 @@ disconnect_pin args
 Create an instance.
 
 ```
-make_instance args
+make_instance name lib_cell
 ```
 
 ### `make_net`
@@ -547,15 +547,15 @@ make_instance args
 Create a net.
 
 ```
-make_net args
+make_net name
 ```
 
 ### `place_inst`
 
-Place an instance: name x y ?orient?.
+Place an instance; x and y are its lower left corner in um.
 
 ```
-place_inst [-fixed] args
+place_inst [-fixed] instance x y [orient]
 ```
 
 ### `replace_cell`
@@ -563,7 +563,7 @@ place_inst [-fixed] args
 Swap the library cell of an instance.
 
 ```
-replace_cell args
+replace_cell instance lib_cell
 ```
 
 ### `report_cell_usage`
@@ -611,7 +611,7 @@ report_wire_length
 Same as replace_cell.
 
 ```
-size_cell args
+size_cell instance lib_cell
 ```
 
 ## Extraction
@@ -631,7 +631,7 @@ Without effect: `-cc_model`, `-context_depth`, `-corner`, `-corner_cnt`, `-coupl
 Read parasitics and use them for timing.
 
 ```
-read_spef args
+read_spef file
 ```
 
 Without effect: `-corner`, `-coupling_reduction_factor`, `-increment`, `-keep_capacitive_coupling`, `-max`, `-min`, `-path`, `-reduce`
@@ -641,7 +641,7 @@ Without effect: `-corner`, `-coupling_reduction_factor`, `-increment`, `-keep_ca
 Write extracted parasitics.
 
 ```
-write_spef args
+write_spef file
 ```
 
 ## Files
@@ -651,7 +651,7 @@ write_spef args
 Build the netlist of the top module.
 
 ```
-link_design args
+link_design top
 ```
 
 ### `read_def`
@@ -659,7 +659,7 @@ link_design args
 Read a DEF file.
 
 ```
-read_def [-floorplan_initialize] [-incremental] args
+read_def [-floorplan_initialize] [-incremental] file
 ```
 
 ### `read_guides`
@@ -667,7 +667,7 @@ read_def [-floorplan_initialize] [-incremental] args
 Read routing guides.
 
 ```
-read_guides args
+read_guides file
 ```
 
 ### `read_lef`
@@ -675,7 +675,7 @@ read_guides args
 Read technology and cell LEF files.
 
 ```
-read_lef [-tech] [-library] args
+read_lef [-tech] [-library] file
 ```
 
 ### `read_lib`
@@ -683,7 +683,7 @@ read_lef [-tech] [-library] args
 Same as read_liberty.
 
 ```
-read_lib [-corner value] args
+read_lib [-corner value] file
 ```
 
 Without effect: `-max`, `-min`
@@ -693,7 +693,7 @@ Without effect: `-max`, `-min`
 Read Liberty timing libraries.
 
 ```
-read_liberty [-infer_latches] [-corner value] args
+read_liberty [-infer_latches] [-corner value] file
 ```
 
 Without effect: `-max`, `-min`
@@ -703,7 +703,7 @@ Without effect: `-max`, `-min`
 Read gate-level Verilog.
 
 ```
-read_verilog args
+read_verilog file
 ```
 
 ### `save_image`
@@ -711,7 +711,7 @@ read_verilog args
 Draw the layout into a PNG file; -area is in um, -highlight takes nets and cells.
 
 ```
-save_image [-no_cells] [-no_power] [-no_routes] [-width value] [-area value] [-layers value] [-highlight value] args
+save_image [-no_cells] [-no_power] [-no_routes] [-width value] [-area value] [-layers value] [-highlight value] file
 ```
 
 ### `write_cdl`
@@ -719,7 +719,7 @@ save_image [-no_cells] [-no_power] [-no_routes] [-width value] [-area value] [-l
 Write a SPICE netlist for LVS; -masters lists the CDL files of the libraries.
 
 ```
-write_cdl [-include_fillers] [-masters value] args
+write_cdl [-include_fillers] [-masters value] file
 ```
 
 ### `write_def`
@@ -727,7 +727,7 @@ write_cdl [-include_fillers] [-masters value] args
 Write the design as DEF 5.8.
 
 ```
-write_def args
+write_def file
 ```
 
 ### `write_gds`
@@ -735,7 +735,7 @@ write_def args
 Write the layout as GDSII; -merge lists the GDS files of the libraries.
 
 ```
-write_gds [-layer_map value] [-merge value] args
+write_gds [-layer_map value] [-merge value] file
 ```
 
 ### `write_guides`
@@ -743,7 +743,7 @@ write_gds [-layer_map value] [-merge value] args
 Write the global routing guides.
 
 ```
-write_guides args
+write_guides file
 ```
 
 ### `write_html`
@@ -751,7 +751,7 @@ write_guides args
 Write a layout viewer that opens in a web browser: cells, wires, timing paths, heat maps.
 
 ```
-write_html [-paths value] [-title value] [-page value] args
+write_html [-paths value] [-title value] [-page value] file
 ```
 
 ### `write_verilog`
@@ -759,7 +759,7 @@ write_html [-paths value] [-title value] [-page value] args
 Write the netlist.
 
 ```
-write_verilog [-include_pwr_gnd] [-remove_cells value] args
+write_verilog [-include_pwr_gnd] [-remove_cells value] file
 ```
 
 ## Floorplan
@@ -809,7 +809,7 @@ initialize_floorplan [-die_area value] [-core_area value] [-utilization value] [
 Define routing tracks (LEF pitch by default).
 
 ```
-make_tracks [-x_offset value] [-x_pitch value] [-y_offset value] [-y_pitch value] [args]
+make_tracks [-x_offset value] [-x_pitch value] [-y_offset value] [-y_pitch value] [layer]
 ```
 
 ### `place_macro`
@@ -911,7 +911,7 @@ all_registers [-cells] [-clock_pins] [-data_pins] [-output_pins] [-clock value]
 Objects that satisfy a filter expression.
 
 ```
-filter_collection args
+filter_collection objects expression
 ```
 
 ### `get_attribute`
@@ -919,7 +919,7 @@ filter_collection args
 Same as get_property.
 
 ```
-get_attribute [-quiet] args
+get_attribute [-quiet] object property
 ```
 
 ### `get_cells`
@@ -927,7 +927,7 @@ get_attribute [-quiet] args
 Find cells.
 
 ```
-get_cells [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [args]
+get_cells [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_clocks`
@@ -935,7 +935,7 @@ get_cells [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-fil
 Find clocks.
 
 ```
-get_clocks [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [args]
+get_clocks [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_lib_cells`
@@ -943,7 +943,7 @@ get_clocks [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-fi
 Find library cells.
 
 ```
-get_lib_cells [-quiet] [-of_objects value] [-filter value] [args]
+get_lib_cells [-quiet] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_lib_pins`
@@ -951,7 +951,7 @@ get_lib_cells [-quiet] [-of_objects value] [-filter value] [args]
 Find library pins (cell/pin).
 
 ```
-get_lib_pins [-quiet] [-filter value] args
+get_lib_pins [-quiet] [-filter value] patterns
 ```
 
 ### `get_nets`
@@ -959,7 +959,7 @@ get_lib_pins [-quiet] [-filter value] args
 Find nets.
 
 ```
-get_nets [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [args]
+get_nets [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_pins`
@@ -967,7 +967,7 @@ get_nets [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filt
 Find cell pins (cell/pin).
 
 ```
-get_pins [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [args]
+get_pins [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_ports`
@@ -975,7 +975,7 @@ get_pins [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filt
 Find ports.
 
 ```
-get_ports [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [args]
+get_ports [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-filter value] [patterns]
 ```
 
 ### `get_property`
@@ -983,7 +983,7 @@ get_ports [-quiet] [-hierarchical] [-regexp] [-nocase] [-of_objects value] [-fil
 Value of an object property.
 
 ```
-get_property [-quiet] args
+get_property [-quiet] object property
 ```
 
 ## Optimisation
@@ -1001,7 +1001,7 @@ check_incremental_timing
 Drive constant pins with tie cells, one per pin.
 
 ```
-insert_tiecells args
+insert_tiecells tie_cell/pin [tie_cell/pin]
 ```
 
 Without effect: `-prefix`
@@ -1059,7 +1059,7 @@ Without effect: `-disallow_one_site_gaps`, `-max_displacement`
 Fill the gaps between cells.
 
 ```
-filler_placement [-prefix value] args
+filler_placement [-prefix value] lib_cells
 ```
 
 ### `global_placement`
@@ -1199,7 +1199,7 @@ global_connect [-force] [-verbose]
 Build the power grid.
 
 ```
-pdngen [-verbose] [-reset] [-ripup] [args]
+pdngen [-verbose] [-reset] [-ripup]
 ```
 
 Without effect: `-dont_add_pins`, `-skip_trim`
@@ -1270,10 +1270,10 @@ Without effect: `-congestion_report_file`
 
 ### `repair_antennas`
 
-Put diodes next to gates with too much metal and reroute their nets.
+Repair antenna violations with a diode next to the gate, or for long wires with a change to a higher layer near it, and reroute these nets.
 
 ```
-repair_antennas [-iterations value] [-ratio_margin value] args
+repair_antennas [-iterations value] [-ratio_margin value] diode_cell
 ```
 
 ### `report_congestion`
@@ -1289,7 +1289,7 @@ report_congestion [-map_file value]
 Share of the tracks to keep free.
 
 ```
-set_global_routing_layer_adjustment args
+set_global_routing_layer_adjustment layer[-layer] share
 ```
 
 ### `set_routing_layers`
@@ -1307,7 +1307,7 @@ set_routing_layers [-signal value] [-clock value]
 List commands, or show the options of the commands that match a pattern.
 
 ```
-help [args]
+help [pattern]
 ```
 
 ### `log_file`
@@ -1315,7 +1315,7 @@ help [args]
 Copy all messages to a file.
 
 ```
-log_file [-append] [args]
+log_file [-append] [file]
 ```
 
 ### `redirect`
@@ -1323,7 +1323,7 @@ log_file [-append] [args]
 Send the report output of a script to a file or a variable.
 
 ```
-redirect [-append] [-tee] [-file value] [-variable value] args
+redirect [-append] [-tee] [-file value] [-variable value] [file] script
 ```
 
 ### `set_thread_count`
@@ -1331,7 +1331,7 @@ redirect [-append] [-tee] [-file value] [-variable value] args
 Threads used by the engines (0 = all cores).
 
 ```
-set_thread_count args
+set_thread_count count
 ```
 
 ### `write_metrics`
@@ -1339,7 +1339,7 @@ set_thread_count args
 Write the collected metrics as JSON.
 
 ```
-write_metrics args
+write_metrics file
 ```
 
 ## Timing
@@ -1349,7 +1349,7 @@ write_metrics args
 Declare analysis corners.
 
 ```
-define_corners args
+define_corners names
 ```
 
 ### `drv_violations`
@@ -1407,15 +1407,15 @@ report_clocks
 Connections, load and slew of a net.
 
 ```
-report_net args
+report_net net
 ```
 
 ### `report_power`
 
-Power estimate from default activities.
+Power estimate; -activity is the number of toggles per clock cycle at the inputs, -instances lists single cells.
 
 ```
-report_power [-activity value]
+report_power [-activity value] [-instances value]
 ```
 
 ### `report_timing`

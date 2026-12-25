@@ -33,8 +33,8 @@ struct AntennaOptions {
   DrtOptions route;
 };
 
-// Puts diodes next to the gates in the place of fillers and reroutes the nets.
-// Returns the number of violations that are left.
+// Puts diodes next to the gates in the place of fillers, or, where one diode is not enough, makes the net
+// change to a higher layer near the gate. Reroutes the nets and returns the number of violations left.
 int repairAntennas(Db& db, const AntennaOptions& o);
 
 }  // namespace hue

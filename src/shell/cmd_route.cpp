@@ -101,7 +101,7 @@ static void registerAntenna() {
     info("ANT", 2, "%d antenna violations on %d nets", (int)v.size(), (int)nets.size());
     a.ret(strf("%d", (int)v.size()));
   });
-  addCmd("repair_antennas", G, "put diodes next to gates with too much metal and reroute their nets", {"-iterations", "-ratio_margin"}, {}, 1, 1, [](Args& a) {
+  addCmd("repair_antennas", G, "repair antenna violations with a diode next to the gate, or for long wires with a change to a higher layer near it, and reroute these nets", {"-iterations", "-ratio_margin"}, {}, 1, 1, [](Args& a) {
     AntennaOptions o;
     std::string cell = a.pos[0], pin;
     size_t k = cell.find('/');

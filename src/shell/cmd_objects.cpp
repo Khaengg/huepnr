@@ -56,7 +56,13 @@ static bool property(const Obj& o, const std::string& p, std::string& v) {
       if (p == "direction") v = dirName(m.terms[q.term].dir);
       else if (p == "lib_pin_name" || p == "ref_name") v = m.terms[q.term].name;
       else if (p == "cell") v = "cell:" + db().insts[q.inst].name;
-      else return pinProp(o.id);
+      else if (p == "bbox") {
+        std::vector<LShape> ps;
+        db().pinShapes(o.id, ps);
+        Rect r = Rect::empty();
+        for (auto& x : ps) r.merge(x.r);
+        v = ps.empty() ? "" : rectStr(r);
+      } else return pinProp(o.id);
       return true;
     }
     case Obj::CELL: {

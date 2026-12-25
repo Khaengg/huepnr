@@ -25,7 +25,8 @@ try a change, look at the exact slack, and take it back.
 mW, pJ. The shell converts to and from the units of the first Liberty file.
 
 **Threads.** Loops are split over `std::thread` workers (`util/parallel.*`). Results do not depend on the
-number of threads.
+number of threads or on the speed of the machine: sums of floating point numbers are always made over the
+same blocks, and limits on the effort count timing updates, not seconds.
 
 ## Timing analysis (`sta/`)
 
@@ -155,8 +156,11 @@ them as the file is read.
 **Antennas** (`antenna.cpp`). During manufacturing a long wire that is not yet connected to a diffusion can
 collect charge and damage a gate. The checker follows the order in which the layers are made and compares
 the area (or side area) of the metal and cuts of each layer with the connected gate area, using the ratios
-in the LEF. `repair_antennas` adds diodes next to the pins at risk and routes only these nets again. Tools
-measure overlapping shapes in slightly different ways, so the flow keeps 5% distance to the limits.
+in the LEF. `repair_antennas` adds a diode next to the gate and routes only these nets again. A diode
+raises the limit by a fixed amount, which does not help a very long wire. In that case the net has to
+change to the layer above close to the gate, so that the long wire is not connected to the gate yet while
+its own layer is etched. Tools measure overlapping shapes in slightly different ways, so the flow keeps 5%
+distance to the limits.
 
 ## Extraction (`rcx/`)
 
@@ -167,7 +171,7 @@ result, `read_spef` reads parasitics from another tool.
 
 ## Shell and files (`shell/`, `io/`, `ui/`)
 
-The shell is a Tcl interpreter with about 155 extra commands. Options that exist in OpenROAD or OpenSTA but
+The shell is a Tcl interpreter with about 175 extra commands. Options that exist in OpenROAD or OpenSTA but
 do nothing here are declared as such and print a warning when used. The viewer (`write_html`) is one HTML
 file with the layout inside, compressed; it needs a browser and nothing else.
 

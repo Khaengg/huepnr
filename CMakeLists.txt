@@ -7,7 +7,12 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-find_package(TCL REQUIRED)
+# FindTCL of CMake also asks for Tk, which is not needed.
+find_path(TCL_INCLUDE_PATH tcl.h PATH_SUFFIXES tcl8.6 tcl)
+find_library(TCL_LIBRARY NAMES tcl8.6 tcl86 tcl)
+if(NOT TCL_INCLUDE_PATH OR NOT TCL_LIBRARY)
+  message(FATAL_ERROR "Tcl 8.6 was not found. Install its development package (tcl-dev on Ubuntu and Debian, tcl-devel on Fedora) or set TCL_INCLUDE_PATH and TCL_LIBRARY.")
+endif()
 find_package(Threads REQUIRED)
 
 # The layout viewer is compiled in as a string.

@@ -6,6 +6,7 @@
 // violations with one table lookup. Nets are routed inside their global routing guides; nets with
 // violations are ripped up and rerouted with growing penalties.
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,10 @@ struct DrtOptions {
   int iterations = 64;
   bool verbose = true;
   std::vector<int> nets;                 // route only these nets and keep the other routes
+  // Up to maxLevel, wires of the net do not cross the border of the area. What is inside is then connected
+  // to the rest of the net only through a higher layer, which keeps the area free of antenna charge.
+  struct Fence { int id, maxLevel; std::vector<Rect> area; };
+  std::map<int, std::vector<Fence>> fences;  // by net
 };
 
 // Nets without routes, or whose pins changed since they were routed.

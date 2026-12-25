@@ -170,6 +170,7 @@ int Resizer::pinBatch(const RszOptions& o) {
 // much buffer area its gain is worth.
 int Resizer::bufferBatch(const RszOptions& o) {
   sta_.updateRequired();
+  computeShare(0);  // the batch before may have added pins
   computeFlow(o);
   const double unit = area0_ / period_;
   std::vector<int> nets;
@@ -313,10 +314,9 @@ int Resizer::repairSetup(const RszOptions& o) {
   if (o.sizing && !o.postRoute) { st_.resized += sizeLagrange(o, 20); line("size"); }
   // The worst paths one by one, with exact timing for every change.
   std::set<int> stuck;
-  Timer t1;
-  const double limit = 1 + 2e-4 * (double)db_.insts.size();
+  const uint64_t limit = sta_.work() + 1000000 + 150 * (uint64_t)db_.insts.size();  // a few seconds
   int fails = 0;
-  while (t1.sec() < limit && fails < 12) {
+  while (sta_.work() < limit && fails < 12) {
     int e = -1;
     double ws = o.setupMargin;
     for (int p : sta_.endpoints()) { double s = sta_.endSlack(p, MAX); if (s < ws && !stuck.count(p)) { ws = s; e = p; } }

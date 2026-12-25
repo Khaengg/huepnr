@@ -228,7 +228,7 @@ static void registerPower() {
     grid(a).connects.push_back({needLayer(l[0]), needLayer(l[1])});
   });
   addCmd("reset_pdn", G, "forget all grid definitions", {}, {}, 0, 0, [](Args&) { pdn().grids.clear(); });
-  addCmd("pdngen", G, "build the power grid", {}, {"-skip_trim~", "-dont_add_pins~", "-verbose", "-reset", "-ripup"}, 0, 1, [](Args& a) {
+  addCmd("pdngen", G, "build the power grid", {}, {"-skip_trim~", "-dont_add_pins~", "-verbose", "-reset", "-ripup"}, 0, 0, [](Args& a) {
     if (a.flag("-reset")) { pdn().grids.clear(); return; }
     if (a.flag("-ripup")) { for (auto& n : db().nets) if (isPG(n.use)) { n.swires.clear(); n.svias.clear(); } return; }
     if (!pdn().gc.empty()) globalConnect(db(), pdn());

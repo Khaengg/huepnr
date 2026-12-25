@@ -157,6 +157,9 @@ class Sta {
   float edgeSlack(int pin, int rf, int mm = MAX);  // slack of one edge, worst over corners and tags
   bool isRegClk(int pin) const;      // clock pin of a sequential cell
   const std::vector<int>& endpoints() const { return endpoints_; }
+  // Pins recomputed so far (full updates count for a quarter). Limits on the effort of an optimizer that use
+  // this instead of the time give the same result on every machine.
+  uint64_t work() const { return work_; }
   const std::vector<int>& levelOrder() { refreshOrder(); return order_; }
   int level(int pin) const { return level_[pin]; }
   double slewLimit(int pin, int corner = 0) const;
@@ -264,6 +267,7 @@ class Sta {
   std::vector<int> arcBase_;             // per inst
   std::vector<char> isEnd_, isSrc_, thruFlag_;
   std::vector<int> endpoints_;
+  uint64_t work_ = 0;
   std::unordered_map<int, std::vector<int>> clkAtPin_;
   std::unordered_map<int, std::vector<int>> inDelAtPin_, outDelAtPin_;
   std::unordered_map<int, std::vector<int>> refIn_, refOut_;  // reference pin -> ports whose delays count from it

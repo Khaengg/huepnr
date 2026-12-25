@@ -963,7 +963,7 @@ void Sta::computePin(int ci, int pin) {
 
 void Sta::fullPropagate(int ci) {
   refreshOrder();
-  Corner& C = corners[ci];
+  work_ += db.pins.size() / 4;
   // Build the RC trees first; par.tree() is not thread safe across resizes.
   if (!db.nets.empty()) par.tree(0);
   parallelDynamic((int)db.nets.size(), [&](int n, int) {
@@ -975,7 +975,6 @@ void Sta::fullPropagate(int ci) {
     int b = levelStart_[l], e = levelStart_[l + 1];
     parallelChunks(e - b, [&](int x, int y, int) { for (int k = x; k < y; k++) computePin(ci, order_[b + k]); }, 512);
   }
-  (void)C;
 }
 
 void Sta::update() {
@@ -1027,6 +1026,7 @@ void Sta::incrementalPropagate() {
         auto oldS = C.slew[p];
         oldA = C.arr[p];
         computePin((int)ci, p);
+        work_++;
         if (reqLocal_) touched_.push_back(p);
         bool ch = oldA.size() != C.arr[p].size();
         for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(oldS[mm][rf] - C.slew[p][mm][rf]) > 1e-7f;
@@ -1398,6 +1398,7 @@ void Sta::requiredCorner(int ci) {
   size_t N = db.pins.size();
   C.req.resize(N);
   C.slack.assign(N, {kUnset, kUnset});
+  work_ += N / 4;
   parallelChunks((int)N, [&](int b, int e, int) { for (int p = b; p < e; p++) startRequired(ci, p); });
   for (size_t l = levelStart_.size() - 1; l-- > 0;) {
     int b = levelStart_[l], e = levelStart_[l + 1];
@@ -1432,6 +1433,7 @@ void Sta::requiredLocal(int ci) {
       old = C.req[u];
       startRequired(ci, u);
       pullRequired(ci, u);
+      work_++;
       bool ch = old.size() != C.req[u].size();
       for (size_t i = 0; i < old.size() && !ch; i++) {
         ch |= old[i].tag != C.req[u][i].tag;

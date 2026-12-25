@@ -14,6 +14,11 @@ same "clock net" [get_property $nets full_name] clk
 same "filter" [llength [get_cells -filter "ref_name =~ DFF*"]] 34
 same "library cells" [llength [get_lib_cells */INV_X*]] 6
 fails "missing port" { get_ports nothing_here -quiet; get_property [get_ports nothing_here] direction }
+# Every command that uses its arguments names them.
+redirect -variable all { help * }
+set nameless {}
+foreach line [split $all \n] { if {[regexp {^  usage: (\S+) \.\.\.$} $line -> c]} { lappend nameless $c } }
+same "commands whose arguments have no meaning" [llength $nameless] 17
 fails "unknown option" { report_checks -no_such_option }
 fails "unknown command" { no_such_command }
 fails "missing file" { read_lef /nonexistent.lef }

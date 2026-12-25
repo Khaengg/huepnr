@@ -50,8 +50,8 @@ struct Layer {
   std::vector<std::pair<double, double>> antDiffPwl;     // allowed ratio versus diffusion area
   bool antSide = false;
   int gdsLayer = -1, gdsType = 0;
-  // Estimate capacity: fraction of tracks removed by the user (set_routing_adjustment).
-  double adjust = 0;
+  // Share of the tracks that global routing keeps free (set_global_routing_layer_adjustment), < 0: not set.
+  double adjust = -1;
 
   bool isRouting() const { return type == LayerType::ROUTING; }
   bool isCut() const { return type == LayerType::CUT; }

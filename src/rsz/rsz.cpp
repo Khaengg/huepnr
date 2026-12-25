@@ -235,6 +235,7 @@ int Resizer::repairDesign(const RszOptions& o) {
       RszOptions t = o;
       t.slewMargin += 5 * pass;  // the estimate was too bright the last time
       t.capMargin += 5 * pass;
+      t.maxWire *= 1 - 0.05 * pass;
       Plan p = plan(n, DRV, t, true);
       if (!p.ok || !areaLeft(o, p.area)) continue;
       size_t mark = log_.size();

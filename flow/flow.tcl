@@ -31,9 +31,17 @@ proc setup_design {} {
   pdk_routing
 }
 
+# Every later step changes the delays a little, so aim for 0.5% of the shortest period more than needed.
+proc spare {} {
+  set t {}
+  foreach c [all_clocks] { lappend t [get_property $c period] }
+  return [expr {[llength $t] ? 0.005 * [lindex [lsort -real $t] 0] : 0}]
+}
+
 proc fix_setup {} {
   global cfg
-  repair_timing -setup -setup_margin $cfg(setup_margin) -slew_margin $cfg(slew_margin) -cap_margin $cfg(cap_margin)
+  set m [expr {$cfg(setup_margin) eq "" ? [spare] : $cfg(setup_margin)}]
+  repair_timing -setup -setup_margin $m -slew_margin $cfg(slew_margin) -cap_margin $cfg(cap_margin)
 }
 
 proc fix_hold {} {
@@ -45,12 +53,7 @@ proc fix_hold {} {
 # are routed again.
 proc fix_routed {} {
   global cfg pdk
-  # New routes differ a little from the estimate, so aim for 0.5% of the period more than needed.
-  set margin 0
-  foreach c [all_clocks] {
-    set m [expr {0.005 * [get_property $c period]}]
-    if {$margin == 0 || $m < $margin} { set margin $m }
-  }
+  set margin [spare]
   set last {}
   for {set k 1} {$k <= $cfg(post_route_passes)} {incr k} {
     set setup [worst_slack -max]
@@ -96,7 +99,7 @@ array set cfg {
   utilization {} aspect_ratio 1.0 die_area {} core_area {} core_space {}
   density {} density_addon 0.20
   timing_driven 1 routability_driven 1
-  setup_margin 0.0 hold_margin 0.0
+  setup_margin {} hold_margin 0.0
   slew_margin 10 cap_margin 10
   route_iterations 64 post_route_passes 3 antenna_margin 5
   gds 1 pictures 1

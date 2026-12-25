@@ -75,9 +75,7 @@ void Resizer::updatePrices(const RszOptions& o) {
 // How critical each input edge is compared with the worst one of its cell, smoothed over the
 // iterations so that sizes do not swing between two paths.
 void Resizer::computeShare(double keep) {
-  size_t N = db_.pins.size(), old = share_.size();
-  share_.resize(N, {-1.f, -1.f});
-  (void)old;
+  share_.resize(db_.pins.size(), {-1.f, -1.f});
   const double tau = 0.012 * period_;
   parallelChunks((int)db_.insts.size(), [&](int b, int e, int) {
     for (int i = b; i < e; i++) {

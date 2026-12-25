@@ -267,10 +267,44 @@ int repairAntennas(Db& db, const AntennaOptions& o) {
   Gaps gaps(db);
   int diodes = 0, noRoom = 0;
   std::set<int> tried;  // gates that have a diode
+  DrtOptions ro = o.route;
+  ro.verbose = false;
+  // Long wires: near its gates the net changes to the layer above, so that the wire is not connected to
+  // them while its own layer is made. When that did not work out, the area gets larger. False when there
+  // is no such layer or after three attempts.
+  std::map<std::pair<int, int>, int> attempts;  // by first gate and level
+  auto hop = [&](const AntennaViolation& x) {
+    const Layer& L = db.tech.layers[x.layer];
+    Net& N = db.nets[x.net];
+    const bool clk = N.use == Use::CLOCK && ro.clkMaxLevel > 0;
+    const int top = clk ? ro.clkMaxLevel : ro.maxLevel > 0 ? ro.maxLevel : db.tech.numRouting();
+    if (!L.isRouting() || L.level >= top || x.pins.empty()) return false;
+    int& k = attempts[{x.pins[0], L.level}];
+    if (k == 3) return false;
+    const int grow = 2 * db.rowHeight() * k++;
+    DrtOptions::Fence f{x.pins[0], L.level, {}};
+    std::vector<LShape> ps;
+    for (int p : x.pins) {
+      ps.clear();
+      db.pinShapes(p, ps);
+      Rect r = Rect::empty();
+      for (auto& q : ps) r.merge(q.r);
+      f.area.push_back(r.bloat(grow));
+    }
+    if (N.guides.empty()) N.guidesPartial = true;
+    for (auto& r : f.area) for (int l : {L.level, L.level + 1}) N.guides.push_back({db.tech.routing[l], r.bloat(3 * db.rowHeight())});
+    auto& have = ro.fences[x.net];
+    have.erase(std::remove_if(have.begin(), have.end(), [&](const DrtOptions::Fence& q) { return q.id == f.id && q.maxLevel == f.maxLevel; }), have.end());
+    have.push_back(std::move(f));
+    return true;
+  };
   for (int it = 0; it < o.iterations && !v.empty(); it++) {
     std::set<int> nets;
-    int added = 0;
+    int added = 0, moved = 0;
     for (auto& x : v) {
+      // Is one more diode enough?
+      const double lim = limitFor(db.tech.layers[x.layer], x.diff + M.terms[o.term].antDiff);
+      if (lim > 0 && x.ratio > lim * (1 - o.margin) && hop(x)) { nets.insert(x.net); moved++; continue; }
       // One diode per piece, at the gate with the closest free place that has none so far.
       Point at, bestAt;
       Orient or1 = Orient::N, bestO = Orient::N;
@@ -284,7 +318,10 @@ int repairAntennas(Db& db, const AntennaOptions& o) {
           int64_t d = manhattan(Point(at.x + M.w / 2, at.y + M.h / 2), c);
           if (d < bd) { bd = d; bestAt = at; bestO = or1; pin = p; }
         }
-      if (pin < 0) { noRoom++; continue; }
+      if (pin < 0) {
+        if (hop(x)) { nets.insert(x.net); moved++; } else noRoom++;
+        continue;
+      }
       tried.insert(pin);
       int id = db.addInst(db.uniqueInstName("ANTENNA_"), o.diode);
       Inst& I = db.insts[id];
@@ -306,22 +343,21 @@ int repairAntennas(Db& db, const AntennaOptions& o) {
       r = r.bloat(db.rowHeight());
       for (size_t l = 1; l < db.tech.routing.size() && l <= 4; l++) N.guides.push_back({db.tech.routing[l], r});
     }
-    if (!added) break;
+    if (!added && !moved) break;
     diodes += added;
-    connectNewCells(db, pdn());
-    DrtOptions ro = o.route;
+    if (added) connectNewCells(db, pdn());
     ro.nets.assign(nets.begin(), nets.end());
-    ro.verbose = false;
     detailedRoute(db, ro);
     v = checkAntennas(db, nullptr, o.margin);
-    out("  round %d: %d diodes, %d nets rerouted, %d antenna violations left", it + 1, added, (int)ro.nets.size(), (int)v.size());
+    out("  round %d: %d diodes, %d layer changes, %d nets rerouted, %d antenna violations left", it + 1, added, moved, (int)ro.nets.size(), (int)v.size());
   }
   if (!fill.empty()) placeFillers(db, std::vector<int>(fill.begin(), fill.end()), "FILLER_");
   db.placeRev++;
   if (noRoom) warn("ANT", 4, "%d gates have no free place for a diode close by", noRoom);
   const int left = o.margin > 0 ? (int)checkAntennas(db).size() : (int)v.size();
-  info("ANT", 5, "repair_antennas: %d violations%s, inserted %d diodes, %d violations left, %.1fs", first, margin.c_str(), diodes, left, tm.sec());
+  info("ANT", 5, "repair_antennas: %d violations%s, inserted %d diodes, changed the layer of %d long wires, %d violations left, %.1fs", first, margin.c_str(), diodes, (int)attempts.size(), left, tm.sec());
   metric("antenna_diodes", diodes);
+  metric("antenna_layer_changes", (double)attempts.size());
   metric("antenna_violations", left);
   return left;
 }
