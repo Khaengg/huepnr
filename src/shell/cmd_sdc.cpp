@@ -20,6 +20,22 @@ static void logCmd(const Args& a) {
   sta().invalidate();
 }
 
+// Which of [MIN/MAX][rise/fall] the options select; without options all of them.
+struct Corners {
+  bool on[2][2];
+  explicit Corners(const Args& a) {
+    const bool mn = a.flag("-min"), mx = a.flag("-max"), r = a.flag("-rise"), f = a.flag("-fall");
+    for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) on[mm][rf] = (mn == mx || (mm == MAX ? mx : mn)) && (r == f || (rf == RISE ? r : f));
+  }
+  template <class T> void set(T& to, double v) const { for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) if (on[mm][rf]) to[mm][rf] = v; }
+  bool all() const { return on[0][0] && on[0][1] && on[1][0] && on[1][1]; }
+};
+// Something that would change the timing is missing here; said once per kind.
+static void unsupported(const std::string& what) {
+  static std::set<std::string> told;
+  if (told.insert(what).second) warn("SDC", 6, "%s", what.c_str());
+}
+
 static std::vector<int> clocksOrAll(Args& a, size_t from) {
   std::vector<int> v;
   if (a.pos.size() <= from) { for (size_t i = 0; i < sdc().clocks.size(); i++) if (!sdc().clocks[i].dead) v.push_back((int)i); return v; }
@@ -113,25 +129,34 @@ static void createGenerated(Args& a) {
 
 static void ioDelay(Args& a, std::vector<IoDelay>& v) {
   double val = toNum(a.pos[0], "delay") * tu();
-  auto pins = resolvePins(a.pos.size() > 1 ? a.pos[1] : "");
-  int clk = -1;
-  if (a.has("-clock")) { auto c = resolveClocks(a.str("-clock")); if (c.empty()) return; clk = c[0]; }
-  bool mn = a.flag("-min"), mx = a.flag("-max"), r = a.flag("-rise"), f = a.flag("-fall");
-  if (!mn && !mx) mn = mx = true;
-  if (!r && !f) r = f = true;
+  std::vector<int> pins;
+  const PinDir wrong = &v == &sdc().inDelays ? PinDir::OUTPUT : PinDir::INPUT;
+  for (int p : resolvePins(a.pos.size() > 1 ? a.pos[1] : "")) {
+    if (db().pins[p].inst < 0 && db().ports[db().pins[p].term].dir == wrong) warn("SDC", 7, "%s: left out for the %s port %s", a.cmd.c_str(), wrong == PinDir::INPUT ? "input" : "output", db().pinName(p).c_str());
+    else pins.push_back(p);
+  }
+  IoDelay key;
+  key.clockFall = a.flag("-clock_fall");
+  if (a.has("-clock")) { auto c = resolveClocks(a.str("-clock")); if (c.empty()) return; key.clock = c[0]; }
+  key.noSource = a.flag("-source_latency_included");
+  key.noNetwork = a.flag("-network_latency_included");
+  if (a.has("-reference_pin")) {
+    auto r = resolvePins(a.str("-reference_pin"));
+    if (r.size() != 1) throw Error(strf("-reference_pin takes one pin or port, got %d", (int)r.size()));
+    if (key.noSource || key.noNetwork) throw Error("-reference_pin and the -..._latency_included options exclude each other");
+    key.refPin = r[0];
+  }
+  const Corners on(a);
+  auto same = [&](const IoDelay& x) { return x.clock == key.clock && x.clockFall == key.clockFall && x.refPin == key.refPin; };
   for (int p : pins) {
+    if (!a.flag("-add_delay")) v.erase(std::remove_if(v.begin(), v.end(), [&](const IoDelay& x) { return x.pin == p && !same(x); }), v.end());
     IoDelay* d = nullptr;
-    for (auto& x : v) if (x.pin == p && x.clock == clk && x.clockFall == a.flag("-clock_fall")) d = &x;
-    if (!a.flag("-add_delay")) v.erase(std::remove_if(v.begin(), v.end(), [&](const IoDelay& x) { return x.pin == p && !(x.clock == clk && x.clockFall == a.flag("-clock_fall")); }), v.end());
-    d = nullptr;
-    for (auto& x : v) if (x.pin == p && x.clock == clk && x.clockFall == a.flag("-clock_fall")) d = &x;
-    if (!d) { v.emplace_back(); d = &v.back(); d->pin = p; d->clock = clk; d->clockFall = a.flag("-clock_fall"); }
-    for (int mm = 0; mm < 2; mm++) {
-      if (!(mm == MIN ? mn : mx)) continue;
-      d->has[mm] = true;
-      if (r) d->v[mm][RISE] = val;
-      if (f) d->v[mm][FALL] = val;
-    }
+    for (auto& x : v) if (x.pin == p && same(x)) d = &x;
+    if (!d) { v.push_back(key); d = &v.back(); d->pin = p; }
+    d->noSource = key.noSource;
+    d->noNetwork = key.noNetwork;
+    on.set(d->v, val);
+    for (int mm = 0; mm < 2; mm++) d->has[mm] |= on.on[mm][0] || on.on[mm][1];
   }
   logCmd(a);
 }
@@ -153,7 +178,8 @@ static void toPointSet(const std::string& arg, PointSet& s, bool from) {
 }
 
 static bool exceptionPoints(Args& a, PathException& e) {
-  for (const char* k : {"-from", "-rise_from", "-fall_from"}) if (a.has(k)) { e.hasFrom = true; toPointSet(a.str(k), e.from, true); if (e.from.empty()) return false; }
+  auto edge = [](const char* k) { return k[1] == 'r' ? RISE : k[1] == 'f' && k[2] == 'a' ? FALL : -1; };
+  for (const char* k : {"-from", "-rise_from", "-fall_from"}) if (a.has(k)) { e.hasFrom = true; e.fromRf = edge(k); toPointSet(a.str(k), e.from, true); if (e.from.empty()) return false; }
   // A register output as a start point stands for its clock pin.
   std::vector<int> q;
   for (int p : e.from.pins) if (db().pins[p].inst >= 0 && db().isDriver(p)) q.push_back(p);
@@ -163,21 +189,25 @@ static bool exceptionPoints(Args& a, PathException& e) {
     if (pt < 0) continue;
     for (int ai : lc->arcsTo[pt]) if (lc->arcs[ai].type == ArcType::CLKQ_RISE || lc->arcs[ai].type == ArcType::CLKQ_FALL) { e.from.pins.erase(p); e.from.pins.insert(sta().pinOfPort(db().pins[p].inst, lc->arcs[ai].from)); }
   }
-  for (const char* k : {"-to", "-rise_to", "-fall_to"}) if (a.has(k)) { e.hasTo = true; toPointSet(a.str(k), e.to, false); if (e.to.empty()) return false; }
+  for (const char* k : {"-to", "-rise_to", "-fall_to"}) if (a.has(k)) { e.hasTo = true; e.toRf = edge(k); toPointSet(a.str(k), e.to, false); if (e.to.empty()) return false; }
+  if (a.flag("-rise") != a.flag("-fall")) e.endRf = a.flag("-rise") ? RISE : FALL;
   for (const char* k : {"-through", "-rise_through", "-fall_through"})
     for (auto& t : a.all(k)) {
-      std::unordered_set<int> s;
+      ThruSet s;
+      s.rf = edge(k);
       for (auto& o : resolve(t, "pinc")) {
-        if (o.kind == Obj::PORT) s.insert(db().ports[o.id].pin);
-        else if (o.kind == Obj::PIN) s.insert(o.id);
-        else if (o.kind == Obj::NET) { int d = db().netDriver(o.id); if (d >= 0) s.insert(d); }
-        else if (o.kind == Obj::CELL) { for (int p : db().insts[o.id].pins) if (db().isDriver(p)) s.insert(p); }
+        if (o.kind == Obj::PORT) s.pins.insert(db().ports[o.id].pin);
+        else if (o.kind == Obj::PIN) s.pins.insert(o.id);
+        else if (o.kind == Obj::NET) { int d = db().netDriver(o.id); if (d >= 0) s.pins.insert(d); }
+        else if (o.kind == Obj::CELL) { for (int p : db().insts[o.id].pins) if (db().isDriver(p)) s.pins.insert(p); }
       }
-      if (s.empty()) return false;
+      if (s.pins.empty()) return false;
       e.thru.push_back(s);
     }
   return true;
 }
+
+static bool wholeDesign(const std::string& o) { return o == db().design || o == "design:" + db().design; }
 
 static void addException(Args& a, PathException e) {
   if (!exceptionPoints(a, e)) { warn("SDC", 2, "%s ignored: an object list is empty", a.cmd.c_str()); return; }
@@ -232,7 +262,7 @@ void registerSdc() {
     fclose(f);
   });
   addCmd("create_clock", G, "define a clock", {"-name", "-period", "-waveform", "-comment"}, {"-add"}, 0, 1, createClock);
-  addCmd("create_generated_clock", G, "define a clock derived from another clock", {"-name", "-source", "-master_clock", "-divide_by", "-multiply_by", "-edges", "-duty_cycle", "-comment"}, {"-invert", "-add", "-combinational"}, 1, 1, createGenerated);
+  addCmd("create_generated_clock", G, "define a clock derived from another clock", {"-name", "-source", "-master_clock", "-divide_by", "-multiply_by", "-edges", "-duty_cycle", "-comment"}, {"-invert", "-add", "-combinational~"}, 1, 1, createGenerated);
   addCmd("set_propagated_clock", G, "use the real clock network delay", {}, {}, 1, -1, [](Args& a) {
     int real = 0, ideal = 0;
     // A virtual clock has no network, its latency stays what the constraints say.
@@ -243,21 +273,22 @@ void registerSdc() {
   addCmd("unset_propagated_clock", G, "return to ideal clocks", {}, {}, 1, -1, [](Args& a) { for (int c : clocksOrAll(a, 0)) sdc().clocks[c].propagated = false; logCmd(a); });
   addCmd("set_clock_latency", G, "ideal network or source latency", {"-clock"}, {"-source", "-rise", "-fall", "-min", "-max", "-early", "-late"}, 2, 2, [](Args& a) {
     double v = toNum(a.pos[0], "latency") * tu();
-    bool mn = a.flag("-min") || a.flag("-early"), mx = a.flag("-max") || a.flag("-late");
-    if (!mn && !mx) mn = mx = true;
-    for (int c : clocksOrAll(a, 1)) {
-      double* d = a.flag("-source") ? sdc().clocks[c].srcLatency : sdc().clocks[c].latency;
-      if (mn) d[MIN] = v;
-      if (mx) d[MAX] = v;
-    }
+    Corners on(a);
+    if (a.flag("-early") != a.flag("-late")) for (int rf = 0; rf < 2; rf++) on.on[a.flag("-early") ? MAX : MIN][rf] = false;
+    for (int c : clocksOrAll(a, 1)) on.set(a.flag("-source") ? sdc().clocks[c].srcLatency : sdc().clocks[c].latency, v);
     logCmd(a);
   });
   addCmd("set_clock_uncertainty", G, "clock uncertainty", {"-from", "-to", "-rise_from", "-fall_from", "-rise_to", "-fall_to"}, {"-setup", "-hold", "-rise", "-fall"}, 1, 2, [](Args& a) {
     double v = toNum(a.pos[0], "uncertainty") * tu();
     bool s = a.flag("-setup"), h = a.flag("-hold");
     if (!s && !h) s = h = true;
-    if (a.has("-from") || a.has("-to")) {
-      for (int f : resolveClocks(a.str("-from"))) for (int t : resolveClocks(a.str("-to"))) {
+    std::string from = a.str("-from"), to = a.str("-to");
+    for (const char* k : {"-rise_from", "-fall_from"}) if (a.has(k)) from = a.str(k);
+    for (const char* k : {"-rise_to", "-fall_to"}) if (a.has(k)) to = a.str(k);
+    if (from != a.str("-from") || to != a.str("-to") || a.flag("-rise") != a.flag("-fall")) unsupported("set_clock_uncertainty: the value counts for both clock edges");
+    if (!from.empty() || !to.empty()) {
+      if (from.empty() || to.empty()) throw Error("give both -from and -to");
+      for (int f : resolveClocks(from)) for (int t : resolveClocks(to)) {
         ClockUnc* u = nullptr;
         for (auto& x : sdc().interUnc) if (x.from == f && x.to == t) u = &x;
         if (!u) { sdc().interUnc.emplace_back(); u = &sdc().interUnc.back(); u->from = f; u->to = t; }
@@ -268,10 +299,11 @@ void registerSdc() {
     logCmd(a);
   });
   addCmd("set_clock_transition", G, "transition time of ideal clocks", {}, {"-rise", "-fall", "-min", "-max"}, 2, 2, [](Args& a) {
-    for (int c : clocksOrAll(a, 1)) sdc().clocks[c].slew = toNum(a.pos[0], "transition") * tu();
+    const Corners on(a);
+    for (int c : clocksOrAll(a, 1)) on.set(sdc().clocks[c].slew, toNum(a.pos[0], "transition") * tu());
     logCmd(a);
   });
-  addCmd("set_clock_groups", G, "clocks without timing between them", {"-group", "-name", "-comment"}, {"-asynchronous", "-logically_exclusive", "-physically_exclusive", "-allow_paths"}, 0, 0, [](Args& a) {
+  addCmd("set_clock_groups", G, "clocks without timing between them", {"-group", "-name", "-comment"}, {"-asynchronous", "-logically_exclusive", "-physically_exclusive", "-allow_paths~"}, 0, 0, [](Args& a) {
     std::vector<std::vector<int>> g;
     for (auto& s : a.all("-group")) g.push_back(resolveClocks(s));
     if (g.size() == 1) {
@@ -284,19 +316,29 @@ void registerSdc() {
   });
   addCmd("set_input_delay", G, "external delay before an input port", {"-clock", "-reference_pin"}, {"-clock_fall", "-rise", "-fall", "-min", "-max", "-add_delay", "-network_latency_included", "-source_latency_included"}, 2, 2, [](Args& a) { ioDelay(a, sdc().inDelays); });
   addCmd("set_output_delay", G, "external delay after an output port", {"-clock", "-reference_pin"}, {"-clock_fall", "-rise", "-fall", "-min", "-max", "-add_delay", "-network_latency_included", "-source_latency_included"}, 2, 2, [](Args& a) { ioDelay(a, sdc().outDelays); });
-  addCmd("set_load", G, "external load on ports", {}, {"-pin_load", "-wire_load", "-min", "-max", "-rise", "-fall", "-subtract_pin_load"}, 2, 2, [](Args& a) {
-    for (int p : resolvePins(a.pos[1], "p")) sdc().portLoad[p] = toNum(a.pos[0], "load") * cu();
+  addCmd("set_load", G, "external load on ports", {}, {"-pin_load", "-wire_load", "-min", "-max", "-rise", "-fall", "-subtract_pin_load~"}, 2, 2, [](Args& a) {
+    // One load per port is enough for the late side; a smaller value for the early side is left out.
+    const Corners on(a);
+    double v = toNum(a.pos[0], "load") * cu();
+    for (int p : resolvePins(a.pos[1], "p")) {
+      auto it = sdc().portLoad.find(p);
+      if (on.all() || it == sdc().portLoad.end() || v > it->second) sdc().portLoad[p] = v;
+      if (it != sdc().portLoad.end() && !on.all() && v != sdc().portLoad[p]) unsupported("set_load: every port has one load, the largest of the -min, -max, -rise and -fall values");
+    }
     logCmd(a);
   });
   addCmd("set_input_transition", G, "transition time at input ports", {}, {"-rise", "-fall", "-min", "-max"}, 2, 2, [](Args& a) {
-    for (int p : resolvePins(a.pos[1], "p")) sdc().portSlew[p] = toNum(a.pos[0], "transition") * tu();
+    const Corners on(a);
+    for (int p : resolvePins(a.pos[1], "p")) on.set(sdc().portSlew[p], toNum(a.pos[0], "transition") * tu());
     logCmd(a);
   });
   addCmd("set_drive", G, "drive resistance of input ports", {}, {"-rise", "-fall", "-min", "-max"}, 2, 2, [](Args& a) {
+    if (!Corners(a).all()) unsupported("set_drive: the value counts for both edges and for setup and hold");
     for (int p : resolvePins(a.pos[1], "p")) sdc().portRes[p] = toNum(a.pos[0], "resistance") * sta().resUnit;
     logCmd(a);
   });
-  addCmd("set_driving_cell", G, "library cell that drives input ports", {"-lib_cell", "-cell", "-library", "-pin", "-from_pin", "-input_transition_rise", "-input_transition_fall", "-multiply_by"}, {"-no_design_rule", "-rise", "-fall", "-min", "-max", "-dont_scale"}, 1, 1, [](Args& a) {
+  addCmd("set_driving_cell", G, "library cell that drives input ports", {"-lib_cell", "-cell", "-library", "-pin", "-from_pin", "-input_transition_rise", "-input_transition_fall", "-multiply_by~"}, {"-no_design_rule~", "-rise", "-fall", "-min", "-max", "-dont_scale"}, 1, 1, [](Args& a) {
+    if (!Corners(a).all()) unsupported("set_driving_cell: the cell counts for both edges and for setup and hold");
     Sdc::Drive d;
     d.cell = a.str("-lib_cell", a.str("-cell"));
     size_t c = d.cell.rfind('/');
@@ -310,13 +352,13 @@ void registerSdc() {
     for (int p : resolvePins(a.pos[0], "p")) sdc().portDrive[p] = d;
     logCmd(a);
   });
-  addCmd("set_false_path", G, "paths that need no timing check", withKeys({}), {"-setup", "-hold", "-rise", "-fall", "-reset_path"}, 0, 0, [](Args& a) {
+  addCmd("set_false_path", G, "paths that need no timing check", withKeys({}), {"-setup", "-hold", "-rise", "-fall", "-reset_path~"}, 0, 0, [](Args& a) {
     PathException e;
     e.type = PathException::FALSE_PATH;
     if (a.flag("-setup") != a.flag("-hold")) { e.setup = a.flag("-setup"); e.hold = a.flag("-hold"); }
     addException(a, e);
   });
-  addCmd("set_multicycle_path", G, "paths that may take several cycles", withKeys({}), {"-setup", "-hold", "-start", "-end", "-rise", "-fall", "-reset_path"}, 1, 1, [](Args& a) {
+  addCmd("set_multicycle_path", G, "paths that may take several cycles", withKeys({}), {"-setup", "-hold", "-start", "-end", "-rise", "-fall", "-reset_path~"}, 1, 1, [](Args& a) {
     PathException e;
     e.type = PathException::MULTICYCLE;
     e.mult = (int)toNum(a.pos[0], "path multiplier");
@@ -326,19 +368,19 @@ void registerSdc() {
     e.startClk = a.flag("-start") || (h && !s && !a.flag("-end"));
     addException(a, e);
   });
-  addCmd("set_max_delay", G, "maximum delay of paths", withKeys({}), {"-ignore_clock_latency", "-datapath_only", "-rise", "-fall"}, 1, 1, [](Args& a) {
+  addCmd("set_max_delay", G, "maximum delay of paths", withKeys({}), {"-ignore_clock_latency~", "-datapath_only~", "-rise", "-fall"}, 1, 1, [](Args& a) {
     PathException e;
     e.type = PathException::MAX_DELAY;
     e.value = toNum(a.pos[0], "delay") * tu();
     addException(a, e);
   });
-  addCmd("set_min_delay", G, "minimum delay of paths", withKeys({}), {"-ignore_clock_latency", "-rise", "-fall"}, 1, 1, [](Args& a) {
+  addCmd("set_min_delay", G, "minimum delay of paths", withKeys({}), {"-ignore_clock_latency~", "-rise", "-fall"}, 1, 1, [](Args& a) {
     PathException e;
     e.type = PathException::MIN_DELAY;
     e.value = toNum(a.pos[0], "delay") * tu();
     addException(a, e);
   });
-  addCmd("group_path", G, "put paths into a named group", withKeys({"-name", "-weight", "-critical_range"}), {"-default"}, 0, 0, [](Args& a) {
+  addCmd("group_path", G, "put paths into a named group", withKeys({"-name", "-weight~", "-critical_range~"}), {"-default"}, 0, 0, [](Args& a) {
     PathException e;
     e.type = PathException::GROUP;
     e.group = a.str("-name", "**default**");
@@ -351,19 +393,32 @@ void registerSdc() {
   });
   addCmd("set_max_transition", G, "transition limit of the design, clocks or pins", {}, {"-clock_path", "-data_path", "-rise", "-fall"}, 1, 2, [](Args& a) {
     double v = toNum(a.pos[0], "transition") * tu();
-    auto o = a.pos.size() > 1 && a.pos[1] != "design:" + db().design && a.pos[1] != db().design ? resolve(a.pos[1], "kpi") : std::vector<Obj>();
-    if (o.empty()) sdc().maxTran = v;
-    for (auto& x : o) if (x.kind == Obj::CLOCK) sdc().clkMaxTran[x.id] = v; else sdc().pinMaxTran[x.kind == Obj::PORT ? db().ports[x.id].pin : x.id] = v;
+    const bool net = a.flag("-clock_path"), data = a.flag("-data_path");
+    if (a.flag("-rise") != a.flag("-fall")) unsupported("set_max_transition: the limit counts for both edges");
+    if (a.pos.size() < 2 || wholeDesign(a.pos[1])) {
+      if (net || data) throw Error("-clock_path and -data_path need clocks");
+      sdc().maxTran = v;
+    } else for (auto& x : resolve(a.pos[1], "kpi")) {
+      if (x.kind == Obj::CLOCK) {
+        auto& l = sdc().clkMaxTran[x.id];
+        if (net || !data) l[0] = v;
+        if (data || !net) l[1] = v;
+      } else sdc().pinMaxTran[x.kind == Obj::PORT ? db().ports[x.id].pin : x.id] = v;
+    }
     logCmd(a);
   });
   addCmd("set_max_capacitance", G, "capacitance limit of the design or of pins", {}, {}, 1, 2, [](Args& a) {
     double v = toNum(a.pos[0], "capacitance") * cu();
-    auto o = a.pos.size() > 1 && a.pos[1] != "design:" + db().design && a.pos[1] != db().design ? resolve(a.pos[1], "pi") : std::vector<Obj>();
-    if (o.empty()) sdc().maxCap = v;
-    for (auto& x : o) sdc().pinMaxCap[x.kind == Obj::PORT ? db().ports[x.id].pin : x.id] = v;
+    if (a.pos.size() < 2 || wholeDesign(a.pos[1])) sdc().maxCap = v;
+    else for (auto& x : resolve(a.pos[1], "pi")) sdc().pinMaxCap[x.kind == Obj::PORT ? db().ports[x.id].pin : x.id] = v;
     logCmd(a);
   });
-  addCmd("set_max_fanout", G, "fanout limit of the design", {}, {}, 1, 2, [](Args& a) { sdc().maxFanout = toNum(a.pos[0], "fanout"); logCmd(a); });
+  addCmd("set_max_fanout", G, "fanout limit of the design or of input ports", {}, {}, 1, 2, [](Args& a) {
+    double v = toNum(a.pos[0], "fanout");
+    if (a.pos.size() < 2 || wholeDesign(a.pos[1])) sdc().maxFanout = v;
+    else for (int p : resolvePins(a.pos[1])) sdc().pinMaxFanout[p] = v;
+    logCmd(a);
+  });
   addCmd("set_case_analysis", G, "constant logic value at pins", {}, {}, 2, 2, [](Args& a) {
     int v = a.pos[0] == "1" || a.pos[0] == "one" ? 1 : a.pos[0] == "0" || a.pos[0] == "zero" ? 0 : -1;
     if (v < 0) throw Error("only 0 and 1 are supported");
@@ -389,8 +444,11 @@ void registerSdc() {
   addCmd("set_timing_derate", G, "scale delays for on-chip variation", {}, {"-early", "-late", "-cell_delay", "-net_delay", "-cell_check", "-data", "-clock", "-rise", "-fall"}, 1, 2, [](Args& a) {
     double v = toNum(a.pos[0], "derate");
     if (a.flag("-early") == a.flag("-late")) throw Error("give either -early or -late");
+    if (a.pos.size() > 1 && !wholeDesign(a.pos[1])) { unsupported("set_timing_derate: only derates of the whole design work, the others are left out"); return; }
+    if (a.flag("-rise") != a.flag("-fall")) unsupported("set_timing_derate: the factor counts for both edges");
+    if (a.flag("-cell_check")) unsupported("set_timing_derate: setup and hold times are not derated");
     bool c = a.flag("-cell_delay"), n = a.flag("-net_delay"), d = a.flag("-data"), k = a.flag("-clock");
-    if (!c && !n) c = n = true;
+    if (!c && !n) { if (a.flag("-cell_check")) return; c = n = true; }
     if (!d && !k) d = k = true;
     int mm = a.flag("-late") ? MAX : MIN;
     for (int x = 0; x < 2; x++) for (int y = 0; y < 2; y++) if ((x ? n : c) && (y ? k : d)) sdc().derate[mm][x][y] = v;
@@ -417,14 +475,38 @@ void registerSdc() {
     chk("-resistance", sta().resUnit, 1e3);
   });
   addCmd("reset_constraints", G, "forget every constraint", {}, {}, 0, 0, [](Args&) { sdc().clear(); sta().invalidate(); });
-  // Accepted for compatibility; they do not change anything here.
-  for (const char* n : {"set_operating_conditions", "set_wire_load_model", "set_wire_load_mode", "set_wire_load_selection_group", "set_max_area", "set_ideal_network", "set_ideal_latency", "set_ideal_transition", "set_max_dynamic_power", "set_max_leakage_power", "set_fix_hold", "set_sense", "set_clock_sense", "set_clock_gating_check", "set_data_check", "set_hierarchy_separator", "set_max_time_borrow", "set_logic_dc", "set_voltage"}) {
-    std::string nm = n;
-    addCmd(n, G, "accepted for compatibility, no effect", {"-max", "-min", "-library", "-name", "-from", "-to", "-setup", "-hold", "-object_list", "-analysis_type"}, {"-clock", "-high", "-low", "-positive", "-negative", "-stop_propagation", "-clocks"}, 0, -1, [nm](Args&) {
-      static std::set<std::string> told;
-      if (told.insert(nm).second) info("SDC", 4, "%s has no effect in this tool", nm.c_str());
+  for (const char* n : {"set_clock_sense", "set_sense"})
+    addCmd(n, G, "end clocks at pins with -stop_propagation", {"-type", "-clocks", "-pulse"}, {"-stop_propagation", "-positive", "-negative", "-non_unate", "-clock_leaf"}, 1, 1, [](Args& a) {
+      if (!a.flag("-stop_propagation") || a.str("-type", "clock") != "clock") { unsupported(a.cmd + ": only -stop_propagation for clocks works, the command is left out"); return; }
+      std::set<int> k;
+      for (int c : resolveClocks(a.str("-clocks"))) k.insert(c);
+      for (auto& o : resolve(a.pos[0], "pic")) {
+        std::vector<int> pins;
+        if (o.kind == Obj::PORT) pins.push_back(db().ports[o.id].pin);
+        else if (o.kind == Obj::PIN) pins.push_back(o.id);
+        else if (o.kind == Obj::CELL) { for (int p : db().insts[o.id].pins) if (db().isDriver(p)) pins.push_back(p); }
+        for (int p : pins) {
+          auto it = sdc().stopClk.find(p);
+          if (it == sdc().stopClk.end()) sdc().stopClk[p] = k;
+          else if (k.empty()) it->second.clear();
+          else if (!it->second.empty()) it->second.insert(k.begin(), k.end());
+        }
+      }
+      logCmd(a);
     });
-  }
+  // Constraints that other tools need or that have no counterpart here.
+  struct Skip { const char* name; const char* why; };
+  static const Skip skip[] = {
+    {"set_operating_conditions", nullptr}, {"set_wire_load_model", nullptr}, {"set_wire_load_mode", nullptr}, {"set_wire_load_selection_group", nullptr},
+    {"set_max_area", nullptr}, {"set_max_dynamic_power", nullptr}, {"set_max_leakage_power", nullptr}, {"set_fix_hold", nullptr}, {"set_hierarchy_separator", nullptr}, {"set_voltage", nullptr},
+    {"set_ideal_network", "the nets keep their real delay"}, {"set_ideal_latency", "the pins keep their real delay"}, {"set_ideal_transition", "the pins keep their real transition"},
+    {"set_clock_gating_check", "clock gating is checked only where the library cell has setup and hold times"}, {"set_data_check", "data to data checks are not made"},
+    {"set_max_time_borrow", "latches do not borrow time"}, {"set_logic_dc", "the pins stay part of the timing paths"}};
+  for (auto& k : skip)
+    addCmd(k.name, G, k.why ? "not supported, a warning says what happens instead" : "accepted, has no meaning here", {"-max", "-min", "-library", "-name", "-from", "-to", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-setup", "-hold", "-object_list", "-analysis_type"}, {"-high", "-low", "-rise", "-fall", "-no_propagate"}, 0, -1, [&k](Args&) {
+      if (k.why) unsupported(std::string(k.name) + " is not supported: " + k.why);
+      else { static std::set<std::string> told; if (told.insert(k.name).second) info("SDC", 4, "%s has no effect in this tool", k.name); }
+    });
   addCmd("set_dont_touch", G, "keep cells or nets unchanged", {}, {}, 1, 2, [](Args& a) {
     bool v = a.pos.size() < 2 || a.pos[1] == "1" || a.pos[1] == "true";
     for (auto& o : resolve(a.pos[0], "cn")) if (o.kind == Obj::CELL) db().insts[o.id].dontTouch = v; else if (o.kind == Obj::NET) db().nets[o.id].dontTouch = v;

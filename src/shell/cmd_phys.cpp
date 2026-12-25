@@ -34,6 +34,24 @@ static void changedPlacement() {
   sta().invalidate();
 }
 
+// "left:10-50" or "top:*", in um.
+static PinRegion boundaryPart(const std::string& s) {
+  PinRegion r;
+  size_t c = s.find(':');
+  std::string e = s.substr(0, c), rg = c == std::string::npos ? "*" : s.substr(c + 1);
+  r.edge = e == "bottom" ? 0 : e == "top" ? 1 : e == "left" ? 2 : e == "right" ? 3 : -1;
+  if (r.edge < 0) throw Error("the region starts with top, bottom, left or right");
+  r.lo = INT32_MIN; r.hi = INT32_MAX;
+  size_t d = rg.find('-');
+  if (rg != "*") {
+    if (d == std::string::npos) throw Error("the region looks like edge:begin-end");
+    std::string x = rg.substr(0, d), y = rg.substr(d + 1);
+    if (x != "*") r.lo = um(toNum(x, "region"));
+    if (y != "*") r.hi = um(toNum(y, "region"));
+  }
+  return r;
+}
+
 static void registerFloorplan() {
   const char* G = "floorplan";
   addCmd("initialize_floorplan", G, "create the die, the core and the rows", {"-die_area", "-core_area", "-utilization", "-aspect_ratio", "-core_space", "-site", "-sites"}, {}, 0, 0, [](Args& a) {
@@ -73,7 +91,7 @@ static void registerFloorplan() {
     changedPlacement();
   });
   addCmd("cut_rows", G, "remove row parts under macros", {"-halo_width_x", "-halo_width_y"}, {}, 0, 0, [](Args& a) { cutRows(db(), umKey(a, "-halo_width_x", 0), umKey(a, "-halo_width_y", 0)); });
-  addCmd("tapcell", G, "place well taps and endcaps", {"-distance", "-tapcell_master", "-endcap_master", "-halo_width_x", "-halo_width_y", "-endcap_cpp", "-tap_prefix"}, {}, 0, 0, [](Args& a) {
+  addCmd("tapcell", G, "place well taps and endcaps", {"-distance", "-tapcell_master", "-endcap_master", "-halo_width_x", "-halo_width_y", "-endcap_cpp~", "-tap_prefix~"}, {}, 0, 0, [](Args& a) {
     TapOptions o;
     o.distance = umKey(a, "-distance", 0);
     if (a.has("-tapcell_master")) o.tapMaster = macroOf(a.str("-tapcell_master"));
@@ -92,7 +110,7 @@ static void registerFloorplan() {
   });
   addCmd("create_obstruction", G, "keep wires out of an area of a layer", {"-region", "-layer"}, {}, 0, 0, [](Args& a) { db().rblocks.push_back({needLayer(a.str("-layer")), rectOf(a.nums("-region"), "-region")}); });
 
-  addCmd("place_pins", G, "place the IO pins on the die boundary", {"-hor_layers", "-ver_layers", "-min_distance", "-corner_avoidance", "-exclude", "-random_seed"}, {"-random", "-min_distance_in_tracks", "-annealing"}, 0, 0, [](Args& a) {
+  addCmd("place_pins", G, "place the IO pins on the die boundary", {"-hor_layers", "-ver_layers", "-min_distance", "-corner_avoidance", "-exclude", "-random_seed~"}, {"-random", "-min_distance_in_tracks", "-annealing~"}, 0, 0, [](Args& a) {
     PinOptions o = pinOpt();
     if (!a.has("-hor_layers") || !a.has("-ver_layers")) throw Error("-hor_layers and -ver_layers are required");
     o.horLayer = needLayer(a.list("-hor_layers")[0]);
@@ -103,25 +121,13 @@ static void registerFloorplan() {
       else o.minTracks = std::max(1, (int)std::ceil(um(d) / (double)std::min(db().tech.layers[o.horLayer].pitch(), db().tech.layers[o.verLayer].pitch())));
     }
     if (a.has("-corner_avoidance")) o.cornerAvoid = umKey(a, "-corner_avoidance", 0);
+    for (auto& e : a.all("-exclude")) o.exclude.push_back(boundaryPart(e));
     o.random = a.flag("-random");
     placePins(db(), o);
     changedPlacement();
   });
   addCmd("set_io_pin_constraint", G, "keep pins on a part of the boundary, for example -region left:10-50", {"-pin_names", "-direction", "-region"}, {}, 0, 0, [](Args& a) {
-    PinRegion r;
-    std::string s = a.str("-region");
-    size_t c = s.find(':');
-    std::string e = s.substr(0, c), rg = c == std::string::npos ? "*" : s.substr(c + 1);
-    r.edge = e == "bottom" ? 0 : e == "top" ? 1 : e == "left" ? 2 : e == "right" ? 3 : -1;
-    if (r.edge < 0) throw Error("the region starts with top, bottom, left or right");
-    r.lo = INT32_MIN; r.hi = INT32_MAX;
-    size_t d = rg.find('-');
-    if (rg != "*") {
-      if (d == std::string::npos) throw Error("the region looks like edge:begin-end");
-      std::string x = rg.substr(0, d), y = rg.substr(d + 1);
-      if (x != "*") r.lo = um(toNum(x, "region"));
-      if (y != "*") r.hi = um(toNum(y, "region"));
-    }
+    PinRegion r = boundaryPart(a.str("-region"));
     if (a.has("-pin_names")) { for (auto& o : resolve(a.str("-pin_names"), "p")) r.ports.push_back(o.id); }
     else {
       std::string dr = a.str("-direction");
@@ -146,7 +152,7 @@ static void registerFloorplan() {
 
 static void registerPower() {
   const char* G = "power grid";
-  addCmd("add_global_connection", G, "connect cell power pins by name", {"-net", "-inst_pattern", "-pin_pattern", "-region"}, {"-power", "-ground", "-defer_connection"}, 0, 0, [](Args& a) {
+  addCmd("add_global_connection", G, "connect cell power pins by name", {"-net", "-inst_pattern", "-pin_pattern", "-region~"}, {"-power", "-ground", "-defer_connection"}, 0, 0, [](Args& a) {
     std::string n = a.str("-net");
     int id = db().findNet(n);
     Use u = a.flag("-power") ? Use::POWER : a.flag("-ground") ? Use::GROUND : id >= 0 && isPG(db().nets[id].use) ? db().nets[id].use : (n.find("SS") != std::string::npos || n.find("GND") != std::string::npos ? Use::GROUND : Use::POWER);
@@ -161,14 +167,15 @@ static void registerPower() {
   });
   addCmd("clear_global_connect", G, "forget the connection rules", {}, {}, 0, 0, [](Args&) { pdn().gc.clear(); });
   addCmd("global_connect", G, "apply the connection rules to all cells", {}, {"-force", "-verbose"}, 0, 0, [](Args&) { globalConnect(db(), pdn()); });
-  addCmd("set_voltage_domain", G, "name the power and ground nets", {"-name", "-power", "-ground", "-region", "-secondary_power"}, {}, 0, 0, [](Args& a) {
+  addCmd("set_voltage_domain", G, "name the power and ground nets", {"-name", "-power", "-ground", "-region~", "-secondary_power~"}, {}, 0, 0, [](Args& a) {
     if (a.has("-power")) pdn().power = powerNet(db(), a.str("-power"), Use::POWER);
     if (a.has("-ground")) pdn().ground = powerNet(db(), a.str("-ground"), Use::GROUND);
   });
-  addCmd("define_pdn_grid", G, "start a power grid definition", {"-name", "-voltage_domains", "-pins", "-starts_with", "-halo", "-orient", "-instances", "-cells"}, {"-macro", "-default", "-grid_over_boundary", "-grid_over_pg_pins", "-existing", "-bump"}, 0, 0, [](Args& a) {
+  addCmd("define_pdn_grid", G, "start a power grid definition", {"-name", "-voltage_domains", "-pins", "-starts_with", "-halo", "-orient~", "-instances~", "-cells~"}, {"-macro", "-default", "-grid_over_boundary~", "-grid_over_pg_pins~", "-existing~", "-bump~"}, 0, 0, [](Args& a) {
     PdnGrid g;
     g.name = a.str("-name", "grid");
     g.macro = a.flag("-macro");
+    if (g.macro) warn("PDN", 26, "grid %s: straps over macros are not built, the supply pins of macros connect to the core straps that cross them", g.name.c_str());
     g.startPower = a.str("-starts_with") == "POWER";
     for (auto& l : a.list("-pins")) g.pinLayers.push_back(needLayer(l));
     auto h = a.nums("-halo");
@@ -182,7 +189,7 @@ static void registerPower() {
     if (!g) throw Error("no grid named \"" + a.str("-grid") + "\"");
     return *g;
   };
-  addCmd("add_pdn_stripe", G, "add stripes or followpins", {"-grid", "-layer", "-width", "-pitch", "-offset", "-spacing", "-starts_with", "-number_of_straps", "-nets"}, {"-followpins", "-extend_to_core_ring", "-extend_to_boundary", "-snap_to_grid"}, 0, 0, [grid](Args& a) {
+  addCmd("add_pdn_stripe", G, "add stripes or followpins", {"-grid", "-layer", "-width", "-pitch", "-offset", "-spacing", "-starts_with", "-number_of_straps", "-nets~"}, {"-followpins", "-extend_to_core_ring", "-extend_to_boundary", "-snap_to_grid"}, 0, 0, [grid](Args& a) {
     PdnGrid& g = grid(a);
     PdnStripe s;
     s.layer = needLayer(a.str("-layer"));
@@ -198,7 +205,7 @@ static void registerPower() {
     s.count = a.integer("-number_of_straps", 0);
     g.stripes.push_back(s);
   });
-  addCmd("add_pdn_ring", G, "add core rings", {"-grid", "-layers", "-widths", "-spacings", "-core_offsets", "-starts_with", "-nets"}, {"-add_connect", "-extend_to_boundary"}, 0, 0, [grid](Args& a) {
+  addCmd("add_pdn_ring", G, "add core rings", {"-grid", "-layers", "-widths", "-spacings", "-core_offsets", "-starts_with", "-nets~"}, {"-add_connect", "-extend_to_boundary~"}, 0, 0, [grid](Args& a) {
     PdnGrid& g = grid(a);
     auto l = a.list("-layers");
     auto w = a.nums("-widths"), s = a.nums("-spacings"), o = a.nums("-core_offsets");
@@ -215,13 +222,13 @@ static void registerPower() {
     g.rings.push_back(r);
     if (a.flag("-add_connect")) g.connects.push_back({r.layerH, r.layerV});
   });
-  addCmd("add_pdn_connect", G, "connect two layers of the grid with vias", {"-grid", "-layers", "-cut_pitch", "-max_rows", "-max_columns", "-fixed_vias", "-dont_use_vias", "-ongrid", "-split_cuts"}, {}, 0, 0, [grid](Args& a) {
+  addCmd("add_pdn_connect", G, "connect two layers of the grid with vias", {"-grid", "-layers", "-cut_pitch~", "-max_rows~", "-max_columns~", "-fixed_vias~", "-dont_use_vias~", "-ongrid~", "-split_cuts~"}, {}, 0, 0, [grid](Args& a) {
     auto l = a.list("-layers");
     if (l.size() != 2) throw Error("-layers needs two layers");
     grid(a).connects.push_back({needLayer(l[0]), needLayer(l[1])});
   });
   addCmd("reset_pdn", G, "forget all grid definitions", {}, {}, 0, 0, [](Args&) { pdn().grids.clear(); });
-  addCmd("pdngen", G, "build the power grid", {}, {"-skip_trim", "-dont_add_pins", "-verbose", "-reset", "-ripup"}, 0, 1, [](Args& a) {
+  addCmd("pdngen", G, "build the power grid", {}, {"-skip_trim~", "-dont_add_pins~", "-verbose", "-reset", "-ripup"}, 0, 1, [](Args& a) {
     if (a.flag("-reset")) { pdn().grids.clear(); return; }
     if (a.flag("-ripup")) { for (auto& n : db().nets) if (isPG(n.use)) { n.swires.clear(); n.svias.clear(); } return; }
     if (!pdn().gc.empty()) globalConnect(db(), pdn());
@@ -283,6 +290,7 @@ static GplOptions& gplOpt() { static GplOptions o; return o; }
 static void registerPlace() {
   const char* G = "placement";
   addCmd("set_placement_padding", G, "keep free sites next to cells during global placement", {"-left", "-right", "-masters", "-instances"}, {"-global"}, 0, 0, [](Args& a) {
+    if (a.has("-masters") || a.has("-instances")) { warn("GPL", 20, "padding of single cells is not supported, the command is left out"); return; }
     gplOpt().padLeft = a.integer("-left", 0);
     gplOpt().padRight = a.integer("-right", 0);
   });
@@ -324,7 +332,7 @@ static void registerPlace() {
     changedPlacement();
   });
   addCmd("legalize_placement", G, "move cells to legal sites with little displacement", {}, {}, 0, 0, [](Args&) { legalize(db()); changedPlacement(); });
-  addCmd("detailed_placement", G, "legalize the placement", {"-max_displacement"}, {"-disallow_one_site_gaps"}, 0, 0, [](Args&) { legalize(db()); changedPlacement(); });
+  addCmd("detailed_placement", G, "legalize the placement", {"-max_displacement~"}, {"-disallow_one_site_gaps~"}, 0, 0, [](Args&) { legalize(db()); changedPlacement(); });
   addCmd("improve_placement", G, "shorten wires by swapping, moving and reordering cells; -routability_driven keeps cells out of crowded areas", {"-passes"}, {"-routability_driven"}, 0, 0, [](Args& a) {
     DetailOptions o;
     o.passes = a.integer("-passes", 3);

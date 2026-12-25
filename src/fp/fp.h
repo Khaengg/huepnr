@@ -44,7 +44,7 @@ struct PinOptions {
   int cornerAvoid = -1;
   bool random = false;
   std::vector<PinRegion> regions;
-  std::vector<Rect> exclude;
+  std::vector<PinRegion> exclude;  // parts of the boundary without pins; the ports are not used
 };
 void placePins(Db& db, const PinOptions& o);
 void placeOnePin(Db& db, int port, int layer, Point at, int w, int h);

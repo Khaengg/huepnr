@@ -57,7 +57,8 @@ class Args {
 };
 
 using CmdFn = std::function<void(Args&)>;
-// keys take a value, flags do not. maxPos < 0 means any number of positional arguments.
+// keys take a value, flags do not. maxPos < 0 means any number of positional arguments. An option
+// that ends in ~ is accepted without effect; the shell says so when a script uses it.
 void addCmd(const char* name, const char* group, const char* help, std::vector<const char*> keys, std::vector<const char*> flags, int minPos, int maxPos, CmdFn fn);
 
 std::vector<std::string> tclList(const std::string& s);

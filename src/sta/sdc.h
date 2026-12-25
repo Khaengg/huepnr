@@ -1,5 +1,6 @@
 // HuePnR - timing constraints. All values in internal units (ns, pF).
 #pragma once
+#include <array>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -16,10 +17,10 @@ struct Clock {
   double wave[2] = {0, 0};   // rise and fall time
   std::vector<int> pins;     // source pins; empty for a virtual clock
   bool propagated = false;
-  double latency[2] = {0, 0};     // network latency [MIN/MAX]
-  double srcLatency[2] = {0, 0};
+  double latency[2][2] = {{0, 0}, {0, 0}};     // network latency [MIN/MAX][edge]
+  double srcLatency[2][2] = {{0, 0}, {0, 0}};
   double uncSetup = 0, uncHold = 0;
-  double slew = 0;                // set_clock_transition
+  double slew[2][2] = {{0, 0}, {0, 0}};        // set_clock_transition
   bool dead = false;
   // Generated clocks.
   bool generated = false;
@@ -36,12 +37,19 @@ struct IoDelay {
   bool clockFall = false;
   double v[2][2] = {{0, 0}, {0, 0}};  // [MIN/MAX][rf]
   bool has[2] = {false, false};
+  int refPin = -1;                             // -reference_pin: counts from the clock arrival here
+  bool noSource = false, noNetwork = false;    // latencies that the value already includes
 };
 
 struct PointSet {
   std::unordered_set<int> pins;
   std::unordered_set<int> clocks;
   bool empty() const { return pins.empty() && clocks.empty(); }
+};
+
+struct ThruSet {
+  std::unordered_set<int> pins;
+  int rf = -1;  // edge at the pins, -1 for both
 };
 
 struct PathException {
@@ -52,7 +60,13 @@ struct PathException {
   double value = 0;
   bool hasFrom = false, hasTo = false;
   PointSet from, to;
-  std::vector<std::unordered_set<int>> thru;
+  int fromRf = -1, toRf = -1;  // -rise_from and the like, -1 for both edges
+  int endRf = -1;              // -rise or -fall: data edge at the end point
+  std::vector<ThruSet> thru;
+  bool edges() const {
+    for (auto& t : thru) if (t.rf >= 0) return true;
+    return fromRf >= 0 || toRf >= 0 || endRf >= 0;
+  }
   std::string group;
   bool needsState() const { return !thru.empty() || !from.pins.empty(); }
   int specificity() const {
@@ -70,7 +84,7 @@ struct Sdc {
   std::vector<ClockUnc> interUnc;
   std::set<std::pair<int, int>> falseClockPairs;  // from set_clock_groups
   std::unordered_map<int, double> portLoad;       // pin -> pF
-  std::unordered_map<int, double> portSlew;       // pin -> ns
+  std::unordered_map<int, std::array<std::array<double, 2>, 2>> portSlew;  // pin -> ns [MIN/MAX][edge]
   struct Drive { std::string cell, fromPort, toPort; double inSlew[2] = {0, 0}; };
   std::unordered_map<int, Drive> portDrive;
   std::unordered_map<int, double> portRes;        // set_drive, kOhm
@@ -78,8 +92,9 @@ struct Sdc {
   std::unordered_set<int> disabledPins;           // set_disable_timing on pins
   std::set<std::pair<int, int>> disabledArcs;     // from pin, to pin
   double maxTran = 0, maxCap = 0, maxFanout = 0;  // design limits
-  std::unordered_map<int, double> pinMaxTran, pinMaxCap;
-  std::unordered_map<int, double> clkMaxTran;
+  std::unordered_map<int, double> pinMaxTran, pinMaxCap, pinMaxFanout;
+  std::unordered_map<int, std::array<double, 2>> clkMaxTran;  // limit of a clock's network and data pins, 0 = none
+  std::unordered_map<int, std::set<int>> stopClk;             // clocks that end at a pin; empty means all
   double derate[2][2][2] = {{{1, 1}, {1, 1}}, {{1, 1}, {1, 1}}};  // [early/late][cell/net][data/clock]
   std::vector<std::string> log;                   // commands as entered, for write_sdc
 

@@ -293,6 +293,8 @@ void Sta::netlistEdited(const std::vector<int>& nets, const std::vector<int>& in
       int pt = lc ? portOfPin(p) : -1;
       if (pt >= 0) for (int ai : lc->arcsFrom[pt]) if (arcEnabled(P.inst, *lc, lc->arcs[ai])) raise(pinOfPort(P.inst, lc->arcs[ai].to), level_[p] + 1);
     }
+    auto ref = refIn_.find(p);
+    if (ref != refIn_.end()) for (int q : ref->second) raise(q, level_[p] + 1);
   }
   orderDirty_ = true;
   graphRev_ = db.netlistRev;
@@ -321,10 +323,15 @@ void Sta::buildGraph() {
     if (!sdc.clocks[k].dead) for (int p : sdc.clocks[k].pins) { clkAtPin_[p].push_back((int)k); isSrc_[p] = 1; }
   for (size_t k = 0; k < sdc.inDelays.size(); k++) { inDelAtPin_[sdc.inDelays[k].pin].push_back((int)k); isSrc_[sdc.inDelays[k].pin] = 1; }
   for (size_t k = 0; k < sdc.outDelays.size(); k++) outDelAtPin_[sdc.outDelays[k].pin].push_back((int)k);
+  refIn_.clear(); refOut_.clear();
+  for (auto& d : sdc.inDelays) if (d.refPin >= 0 && !clkAtPin_.count(d.pin)) refIn_[d.refPin].push_back(d.pin);
+  for (auto& d : sdc.outDelays) if (d.refPin >= 0) refOut_[d.refPin].push_back(d.pin);
   bool maxDelay = false;
+  excEdges_ = false;
   for (auto& e : sdc.exceptions) {
-    for (auto& t : e.thru) for (int p : t) thruFlag_[p] = 1;
+    for (auto& t : e.thru) for (int p : t.pins) thruFlag_[p] = 1;
     maxDelay |= e.type == PathException::MAX_DELAY || e.type == PathException::MIN_DELAY;
+    excEdges_ |= e.edges();
   }
   launchExcCache_.clear();
   relCache_.clear();
@@ -351,6 +358,7 @@ void Sta::buildGraph() {
     if (!lc) continue;
     for (auto& a : lc->arcs) if (arcEnabled((int)i, *lc, a)) indeg[pinOfPort((int)i, a.to)]++;
   }
+  for (auto& r : refIn_) for (int p : r.second) indeg[p]++;  // a port waits for its reference pin
   std::vector<int> q;
   q.reserve(N);
   std::vector<char> done(N, 0);
@@ -376,12 +384,26 @@ void Sta::buildGraph() {
         if (pt < 0) continue;
         for (int ai : lc->arcsFrom[pt]) if (arcEnabled(P.inst, *lc, lc->arcs[ai])) relax(u, pinOfPort(P.inst, lc->arcs[ai].to));
       }
+      if (!refIn_.empty()) { auto r = refIn_.find(u); if (r != refIn_.end()) for (int p : r->second) relax(u, p); }
     }
     if ((int)q.size() >= nLive) break;
-    // Combinational loop: release one driver.
+    // Combinational loop: from a pin that still waits go back until a cell output comes up again.
     int pick = -1;
     for (; scan < N; scan++) if (level_[scan] >= 0 && !done[scan] && db.isDriver((int)scan) && db.pins[scan].inst >= 0) { pick = (int)scan; break; }
     if (pick < 0) break;
+    std::unordered_set<int> seen;
+    for (int x = pick; x >= 0;) {
+      const Pin& X = db.pins[x];
+      if (db.isDriver(x) && X.inst >= 0) { pick = x; if (!seen.insert(x).second) break; }
+      int from = -1;
+      if (!db.isDriver(x)) { for (int d : db.nets[X.net].pins) if (db.isDriver(d) && !done[d]) { from = d; break; } }
+      else if (X.inst < 0) { for (auto& d : sdc.inDelays) if (d.pin == x && d.refPin >= 0 && !done[d.refPin]) { from = d.refPin; break; } }
+      else {
+        const LibCell* lc = cell(X.inst);
+        for (int ai : lc->arcsTo[portOfPin(x)]) if (arcEnabled(X.inst, *lc, lc->arcs[ai]) && !done[pinOfPort(X.inst, lc->arcs[ai].from)]) { from = pinOfPort(X.inst, lc->arcs[ai].from); break; }
+      }
+      x = from;
+    }
     int inst = db.pins[pick].inst;
     const LibCell* lc = cell(inst);
     int pt = portOfPin(pick);
@@ -451,22 +473,22 @@ int Sta::internTag(const Tag& t) {
   return id;
 }
 
-int Sta::launchExc(int pin) {
+int Sta::launchExc(int pin, int rf) {
   std::lock_guard<std::mutex> lk(*tagMu_);
-  auto it = launchExcCache_.find(pin);
+  auto it = launchExcCache_.find(2 * pin + rf);
   if (it != launchExcCache_.end()) return it->second;
   std::vector<std::pair<int, int>> st;
   for (size_t k = 0; k < sdc.exceptions.size(); k++)
-    if (sdc.exceptions[k].from.pins.count(pin)) st.emplace_back((int)k, 0);
+    if (sdc.exceptions[k].from.pins.count(pin) && (sdc.exceptions[k].fromRf < 0 || sdc.exceptions[k].fromRf == rf)) st.emplace_back((int)k, 0);
   auto e = excIdx_.find(st);
   int id;
   if (e != excIdx_.end()) id = e->second;
   else { id = (int)excStates_.size(); excStates_.push_back(st); excIdx_[st] = id; }
-  launchExcCache_[pin] = id;
+  launchExcCache_[2 * pin + rf] = id;
   return id;
 }
 
-int Sta::advanceExc(const Tag& t, int pin) {
+int Sta::advanceExc(const Tag& t, int pin, int rf) {
   std::lock_guard<std::mutex> lk(*tagMu_);
   std::vector<std::pair<int, int>> st = excStates_[t.exc];
   bool ch = false;
@@ -477,10 +499,10 @@ int Sta::advanceExc(const Tag& t, int pin) {
     for (size_t j = 0; j < st.size(); j++) if (st[j].first == (int)k) si = (int)j;
     if (si < 0) {
       if (!e.from.pins.empty() && e.from.clocks.empty()) continue;
-      if (!e.from.clocks.empty() && (t.clkEdge < 0 || !e.from.clocks.count(t.clkEdge / 2))) continue;
+      if (!e.from.clocks.empty() && (t.clkEdge < 0 || !e.from.clocks.count(t.clkEdge / 2) || (e.fromRf >= 0 && t.clkEdge % 2 != e.fromRf))) continue;
     }
     int stage = si < 0 ? 0 : st[si].second;
-    if (stage < (int)e.thru.size() && e.thru[stage].count(pin)) {
+    if (stage < (int)e.thru.size() && e.thru[stage].pins.count(pin) && (e.thru[stage].rf < 0 || e.thru[stage].rf == rf)) {
       if (si < 0) st.emplace_back((int)k, stage + 1); else st[si].second++;
       ch = true;
     }
@@ -495,22 +517,27 @@ int Sta::advanceExc(const Tag& t, int pin) {
   return id;
 }
 
-int Sta::transitTag(int, int tag, int, const LibArc& a, int fromPin, int toPin, int) {
+int Sta::wireTag(int tag, int pin, int rf) {
+  if (!thruFlag_[pin] || tags_[tag].isClk) return tag;
+  Tag t = tags_[tag];
+  int e = advanceExc(t, pin, rf);
+  if (e == t.exc) return tag;
+  t.exc = e;
+  return internTag(t);
+}
+
+int Sta::transitTag(int tag, const LibArc& a, int fromPin, int toPin, int rfIn, int rfOut) {
   const Tag& t = tags_[tag];
   if (a.type == ArcType::CLKQ_RISE || a.type == ArcType::CLKQ_FALL) {
     if (!t.isClk) return -1;
     Tag n;
     n.clkEdge = t.clkEdge;
-    n.exc = sdc.exceptions.empty() ? 0 : launchExc(fromPin);
+    n.exc = sdc.exceptions.empty() ? 0 : launchExc(fromPin, rfIn);
     if (useCrpr_ && !clockIdeal(t.clkEdge)) { int net = db.pins[fromPin].net; n.crpr = net >= 0 ? db.netDriver(net) : -1; }
-    if (thruFlag_[toPin]) n.exc = advanceExc(n, toPin);
+    if (thruFlag_[toPin]) n.exc = advanceExc(n, toPin, rfOut);
     return internTag(n);
   }
-  if (!t.isClk && thruFlag_[toPin]) {
-    int e = advanceExc(t, toPin);
-    if (e != t.exc) { Tag n = t; n.exc = e; return internTag(n); }
-  }
-  return tag;
+  return wireTag(tag, toPin, rfOut);
 }
 
 std::string Sta::tagName(int id) const {
@@ -666,10 +693,42 @@ void Sta::outEdges(const LibArc& a, int rfIn, bool out[2]) {
   else out[0] = out[1] = true;
 }
 
-double Sta::clkLatency(int clkEdge, int mm, bool io) const {
+double Sta::clkLatency(int clkEdge, int mm) const {
   const Clock& k = sdc.clocks[clkEdge / 2];
-  (void)io;
-  return k.srcLatency[mm] + (k.propagated ? 0 : k.latency[mm]);
+  int rf = clkEdge % 2;
+  return k.srcLatency[mm][rf] + (k.propagated ? 0 : k.latency[mm][rf]);
+}
+
+std::vector<int> Sta::ioEdges(const IoDelay& d, int ci) const {
+  std::vector<int> v;
+  if (d.refPin >= 0) {
+    int rf = d.clockFall ? FALL : RISE;
+    for (auto& x : corners[ci].arr[d.refPin]) {
+      const Tag& t = tags_[x.tag];
+      if (t.isClk && (d.clock < 0 || t.clkEdge / 2 == d.clock) && (x.has(MIN, rf) || x.has(MAX, rf))) v.push_back(t.clkEdge);
+    }
+  }
+  if (v.empty() && d.clock >= 0) v.push_back(d.clock * 2 + (d.clockFall ? 1 : 0));
+  return v;
+}
+
+double Sta::ioLatency(const IoDelay& d, int clkEdge, int ci, int mm, int* refTag) const {
+  const Clock& k = sdc.clocks[clkEdge / 2];
+  int e = clkEdge % 2, rf = d.clockFall ? FALL : RISE;
+  if (d.refPin < 0) return (d.noSource ? 0 : k.srcLatency[mm][e]) + (k.propagated || d.noNetwork ? 0 : k.latency[mm][e]);
+  if (k.propagated)
+    for (auto& x : corners[ci].arr[d.refPin])
+      if (tags_[x.tag].isClk && tags_[x.tag].clkEdge == clkEdge && x.has(mm, rf)) { if (refTag) *refTag = x.tag; return x.t[mm][rf] - k.wave[e]; }
+  return k.srcLatency[mm][e];
+}
+
+// Reference pins without a clock are a mistake in the constraints.
+void Sta::checkReferences() {
+  for (auto* m : {&refIn_, &refOut_}) for (auto& r : *m) {
+    bool clk = false;
+    for (auto& x : corners[0].arr[r.first]) clk |= tags_[x.tag].isClk;
+    if (!clk) warn("STA", 14, "no clock reaches the reference pin %s, the external delays count from the clock source", db.pinName(r.first).c_str());
+  }
 }
 
 void Sta::computeSource(int ci, int pin) {
@@ -704,15 +763,13 @@ void Sta::computeSource(int ci, int pin) {
         t.clkEdge = k * 2 + rf;
         t.isClk = true;
         int id = internTag(t);
-        for (int mm = 0; mm < 2; mm++) mergeArr(C.arr[pin], id, mm, rf, (float)(K.wave[rf] + clkLatency(t.clkEdge, mm, false) + extra[mm]));
+        for (int mm = 0; mm < 2; mm++) mergeArr(C.arr[pin], id, mm, rf, (float)(K.wave[rf] + clkLatency(t.clkEdge, mm) + extra[mm]));
       }
     }
     C.idealClk[pin] = ideal;
     if (db.pins[pin].inst < 0) {
-      double s = 0;
       auto it = sdc.portSlew.find(pin);
-      if (it != sdc.portSlew.end()) s = it->second;
-      for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = (float)s;
+      for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = it == sdc.portSlew.end() ? 0.f : (float)it->second[mm][rf];
     }
     return;
   }
@@ -721,7 +778,6 @@ void Sta::computeSource(int ci, int pin) {
   C.idealClk[pin] = 0;
   double sl[2] = {0, 0}, dd[2] = {0, 0};
   auto ps = sdc.portSlew.find(pin);
-  if (ps != sdc.portSlew.end()) sl[0] = sl[1] = ps->second;
   auto pd = sdc.portDrive.find(pin);
   int net = db.pins[pin].net;
   if (pd != sdc.portDrive.end() && net >= 0) {
@@ -749,32 +805,34 @@ void Sta::computeSource(int ci, int pin) {
   auto pr = sdc.portRes.find(pin);
   if (pr != sdc.portRes.end() && net >= 0)
     for (int rf = 0; rf < 2; rf++) { double rc = pr->second * C.net[net].c[rf]; dd[rf] += rc * M_LN2; sl[rf] = std::max(sl[rf], rc * 2.2 / slewSpan(ci)); }
-  for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = (float)sl[rf];
+  for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) C.slew[pin][mm][rf] = (float)std::max(sl[rf], ps == sdc.portSlew.end() ? 0 : ps->second[mm][rf]);
+  auto launch = [&](int edge, int rf) {
+    Tag t;
+    t.clkEdge = edge;
+    t.exc = sdc.exceptions.empty() ? 0 : launchExc(pin, rf);
+    if (thruFlag_[pin]) t.exc = advanceExc(t, pin, rf);
+    return internTag(t);
+  };
   auto id = inDelAtPin_.find(pin);
   if (id != inDelAtPin_.end()) {
     for (int k : id->second) {
       const IoDelay& D = sdc.inDelays[k];
-      Tag t;
-      if (D.clock >= 0) t.clkEdge = D.clock * 2 + (D.clockFall ? 1 : 0);
-      t.exc = sdc.exceptions.empty() ? 0 : launchExc(pin);
-      if (thruFlag_[pin]) t.exc = advanceExc(t, pin);
-      int ti = internTag(t);
-      for (int mm = 0; mm < 2; mm++) {
-        if (!D.has[mm]) continue;
-        double base = D.clock >= 0 ? sdc.clocks[D.clock].wave[t.clkEdge % 2] + clkLatency(t.clkEdge, mm, true) : 0;
-        for (int rf = 0; rf < 2; rf++) mergeArr(C.arr[pin], ti, mm, rf, (float)(base + D.v[mm][rf] + dd[rf]));
-      }
+      std::vector<int> edges = ioEdges(D, ci);
+      if (edges.empty()) edges.push_back(-1);  // no clock, for set_max_delay
+      for (int edge : edges)
+        for (int rf = 0; rf < 2; rf++) {
+          int ti = launch(edge, rf);
+          for (int mm = 0; mm < 2; mm++) {
+            if (!D.has[mm]) continue;
+            double base = edge >= 0 ? sdc.clocks[edge / 2].wave[edge % 2] + ioLatency(D, edge, ci, mm) : 0;
+            mergeArr(C.arr[pin], ti, mm, rf, (float)(base + D.v[mm][rf] + dd[rf]));
+          }
+        }
     }
   } else {
     bool md = false;
     for (auto& e : sdc.exceptions) md |= e.type == PathException::MAX_DELAY || e.type == PathException::MIN_DELAY;
-    if (md) {
-      Tag t;
-      t.exc = launchExc(pin);
-      if (thruFlag_[pin]) t.exc = advanceExc(t, pin);
-      int ti = internTag(t);
-      for (int mm = 0; mm < 2; mm++) for (int rf = 0; rf < 2; rf++) mergeArr(C.arr[pin], ti, mm, rf, (float)dd[rf]);
-    }
+    if (md) for (int rf = 0; rf < 2; rf++) { int ti = launch(-1, rf); for (int mm = 0; mm < 2; mm++) mergeArr(C.arr[pin], ti, mm, rf, (float)dd[rf]); }
   }
 }
 
@@ -801,8 +859,8 @@ void Sta::computeDriver(int ci, int pin) {
     int u = pinOfPort(P.inst, a.from, ci);
     Corner::ArcD& ad = C.arcD[arcBase_[P.inst] + ai];
     bool uIdeal = C.idealClk[u];
-    double ics = 0;
-    if (uIdeal) for (auto& x : C.arr[u]) if (tags_[x.tag].isClk) { ics = sdc.clocks[tags_[x.tag].clkEdge / 2].slew; break; }
+    const Clock* ick = nullptr;
+    if (uIdeal) for (auto& x : C.arr[u]) if (tags_[x.tag].isClk) { ick = &sdc.clocks[tags_[x.tag].clkEdge / 2]; break; }
     for (int ri = 0; ri < 2; ri++) {
       bool oe[2];
       outEdges(a, ri, oe);
@@ -810,7 +868,7 @@ void Sta::computeDriver(int ci, int pin) {
         if (!oe[ro] || a.delay[ro].empty()) continue;
         double lastS = -1, lastD = 0, lastO = 0;
         for (int mm = 0; mm < 2; mm++) {
-          double s = uIdeal ? ics : C.slew[u][mm][ri];
+          double s = uIdeal ? (ick ? ick->slew[mm][ri] : 0) : C.slew[u][mm][ri];
           if (s != lastS) {
             double load = 0;
             if (nc) {
@@ -834,7 +892,7 @@ void Sta::computeDriver(int ci, int pin) {
         }
         for (auto& x : C.arr[u]) {
           if (!x.has(MIN, ri) && !x.has(MAX, ri)) continue;
-          int nt = transitTag(ci, x.tag, P.inst, a, u, pin, ri);
+          int nt = transitTag(x.tag, a, u, pin, ri, ro);
           if (nt < 0) continue;
           bool clk = tags_[x.tag].isClk;
           bool id = clk && clockIdeal(tags_[x.tag].clkEdge) && tags_[nt].isClk;
@@ -855,6 +913,21 @@ void Sta::computeDriver(int ci, int pin) {
     computeSource(ci, pin);
     C.slew[pin] = sv;
   }
+  if (!sdc.stopClk.empty()) endClocks(C.arr[pin], pin);
+}
+
+// Removes clocks that set_clock_sense -stop_propagation ends at a pin.
+void Sta::endClocks(ArrVec& v, int pin) const {
+  auto it = sdc.stopClk.find(pin);
+  if (it == sdc.stopClk.end()) return;
+  size_t w = 0;
+  for (size_t i = 0; i < v.size(); i++) {
+    const Tag& t = tags_[v[i].tag];
+    if (t.isClk && (it->second.empty() || it->second.count(t.clkEdge / 2))) continue;
+    if (w != i) v[w] = v[i];
+    w++;
+  }
+  v.resize(w);
 }
 
 void Sta::computePin(int ci, int pin) {
@@ -896,20 +969,21 @@ void Sta::computePin(int ci, int pin) {
     }
     bool ideal = false;
     for (auto& x : C.arr[d]) {
-      int nt = x.tag;
       const Tag t = tags_[x.tag];
-      if (!t.isClk && thruFlag_[pin]) { int e = advanceExc(t, pin); if (e != t.exc) { Tag n = t; n.exc = e; nt = internTag(n); } }
       bool id = t.isClk && clockIdeal(t.clkEdge);
       ideal |= id;
-      for (int mm = 0; mm < 2; mm++)
-        for (int rf = 0; rf < 2; rf++)
+      for (int rf = 0; rf < 2; rf++) {
+        int nt = thruFlag_[pin] ? wireTag(x.tag, pin, rf) : x.tag;
+        for (int mm = 0; mm < 2; mm++)
           if (x.has(mm, rf)) mergeArr(C.arr[pin], nt, mm, rf, x.t[mm][rf] + (id ? 0.f : (float)(W[mm][rf] * sdc.derate[mm][1][t.isClk ? 1 : 0])));
+      }
     }
     if (ideal) C.idealClk[pin] = 1;
     first = false;
   }
   if (first) { S = {}; W = {}; }
   if (isSrc_[pin] && clkAtPin_.count(pin)) { auto sv = S; computeSource(ci, pin); C.slew[pin] = sv; }
+  if (!sdc.stopClk.empty()) endClocks(C.arr[pin], pin);
 }
 
 void Sta::fullPropagate(int ci) {
@@ -939,6 +1013,7 @@ void Sta::update() {
       for (auto& n : corners[c].net) n.valid = false;
       fullPropagate((int)c);
     }
+    if (!refIn_.empty() || !refOut_.empty()) checkReferences();
     parallelDynamic((int)endpoints_.size(), [&](int i, int) { updateEndpoint(endpoints_[i]); }, 64);
     full_ = false;
     dirtyNets_.clear();
@@ -987,6 +1062,8 @@ void Sta::incrementalPropagate() {
         const Pin& P = db.pins[p];
         if (isEnd_[p]) markEnd(p);
         if (!ch) continue;
+        if (!refIn_.empty()) { auto r = refIn_.find(p); if (r != refIn_.end()) for (int w : r->second) push(w); }
+        if (!refOut_.empty()) { auto r = refOut_.find(p); if (r != refOut_.end()) for (int w : r->second) markEnd(w); }
         if (db.isDriver(p)) {
           if (P.net >= 0) for (int w : db.nets[P.net].pins) if (w != p) push(w);
         } else if (P.inst >= 0) {
@@ -1045,25 +1122,26 @@ Sta::Rel Sta::relation(int la, int cb) {
   return r;
 }
 
-bool Sta::matchExc(const PathException& e, int id, const Tag& t, int endPin, int captureEdge, int) const {
+bool Sta::matchExc(const PathException& e, int id, const Tag& t, int endPin, int endRf, int captureEdge) const {
+  if (e.endRf >= 0 && e.endRf != endRf) return false;
   int stage = -1;
   if (e.needsState()) for (auto& s : excStates_[t.exc]) if (s.first == id) stage = s.second;
   if (e.hasFrom) {
     bool ok = false;
     if (!e.from.pins.empty() && stage >= 0) ok = true;
-    if (!e.from.clocks.empty() && t.clkEdge >= 0 && e.from.clocks.count(t.clkEdge / 2)) ok = true;
+    if (!e.from.clocks.empty() && t.clkEdge >= 0 && e.from.clocks.count(t.clkEdge / 2) && (e.fromRf < 0 || t.clkEdge % 2 == e.fromRf)) ok = true;
     if (!ok) return false;
   }
   if (!e.thru.empty() && stage < (int)e.thru.size()) return false;
   if (e.hasTo) {
-    bool ok = e.to.pins.count(endPin) > 1e-7f;
-    if (!ok && captureEdge >= 0 && e.to.clocks.count(captureEdge / 2)) ok = true;
+    bool ok = e.to.pins.count(endPin) && (e.toRf < 0 || e.toRf == endRf);
+    if (!ok && captureEdge >= 0 && e.to.clocks.count(captureEdge / 2) && (e.toRf < 0 || captureEdge % 2 == e.toRf)) ok = true;
     if (!ok) return false;
   }
   return true;
 }
 
-bool Sta::resolveExc(const Tag& t, int endPin, int captureEdge, int mm, double& launchTime, double& captureTime, bool& maxDelay) {
+bool Sta::resolveExc(const Tag& t, int endPin, int endRf, int captureEdge, int mm, double& launchTime, double& captureTime, bool& maxDelay) {
   maxDelay = false;
   if (sdc.exceptions.empty()) return true;
   int sS = -1, sH = -1, sD = -1;
@@ -1073,7 +1151,7 @@ bool Sta::resolveExc(const Tag& t, int endPin, int captureEdge, int mm, double& 
   for (size_t k = 0; k < sdc.exceptions.size(); k++) {
     const PathException& e = sdc.exceptions[k];
     if (e.type == PathException::GROUP) continue;
-    if (!matchExc(e, (int)k, t, endPin, captureEdge, mm)) continue;
+    if (!matchExc(e, (int)k, t, endPin, endRf, captureEdge)) continue;
     int sp = e.specificity();
     if (e.type == PathException::FALSE_PATH) { if (mm == MAX ? e.setup : e.hold) return false; }
     else if (e.type == PathException::MAX_DELAY) { if (mm == MAX && sp >= sD) { sD = sp; dv = e.value; } }
@@ -1135,6 +1213,17 @@ void Sta::evalEndpoint(int ci, int pin, const std::function<void(const EndEval&)
     if (le >= 0) for (auto& x : sdc.interUnc) if (x.from == le / 2 && x.to == ce / 2 && (mm == MAX ? x.hasSetup : x.hasHold)) u = mm == MAX ? x.setup : x.hold;
     return u;
   };
+  // Launch and capture time of one data edge. Without edges in the exceptions one answer serves both.
+  double lt = 0, ctm = 0;
+  bool md = false, timed = false;
+  auto cycle = [&](const Tag& t, int rf, int ce, int mm, double rel) {
+    if (rf == RISE || excEdges_) {
+      lt = t.clkEdge >= 0 ? sdc.clocks[t.clkEdge / 2].wave[t.clkEdge % 2] : 0;
+      ctm = lt + rel;
+      timed = resolveExc(t, pin, rf, ce, mm, lt, ctm, md);
+    }
+    return timed;
+  };
   if (P.inst < 0) {
     auto it = outDelAtPin_.find(pin);
     for (auto& d : C.arr[pin]) {
@@ -1143,48 +1232,42 @@ void Sta::evalEndpoint(int ci, int pin, const std::function<void(const EndEval&)
       if (it != outDelAtPin_.end() && t.clkEdge >= 0) {
         for (int k : it->second) {
           const IoDelay& D = sdc.outDelays[k];
-          if (D.clock < 0) continue;
-          int ce = D.clock * 2 + (D.clockFall ? 1 : 0);
-          Rel r = relation(t.clkEdge, ce);
-          for (int mm = 0; mm < 2; mm++) {
-            if (!D.has[mm]) continue;
-            double lt = sdc.clocks[t.clkEdge / 2].wave[t.clkEdge % 2];
-            double ctm = lt + (mm == MAX ? r.setup : r.hold);
-            bool md;
-            if (!resolveExc(t, pin, ce, mm, lt, ctm, md)) { used = true; continue; }
-            if (!r.valid && !md) continue;
-            used = true;
-            e.captureArr = clkLatency(ce, 1 - mm, true);
-            e.unc = uncOf(t.clkEdge, ce, mm);
-            for (int rf = 0; rf < 2; rf++) {
-              if (!d.has(mm, rf)) continue;
-              e.mm = mm; e.rf = rf; e.data = &d; e.clkTag = -1; e.captureEdge = ce;
-              e.check = D.v[mm][rf];
-              e.crpr = 0;
-              e.captureTime = ctm; e.launchTime = lt;
-              e.capturePin = -1; e.captureRf = ce % 2; e.arc = nullptr; e.od = &D; e.maxDelay = md;
-              e.required = ctm + e.captureArr - e.check + (mm == MAX ? -e.unc : e.unc);
-              e.slack = mm == MAX ? e.required - d.t[mm][rf] : d.t[mm][rf] - e.required;
-              fn(e);
+          for (int ce : ioEdges(D, ci)) {
+            Rel r = relation(t.clkEdge, ce);
+            for (int mm = 0; mm < 2; mm++) {
+              if (!D.has[mm]) continue;
+              int refTag = -1;
+              double lat = ioLatency(D, ce, ci, 1 - mm, &refTag);
+              for (int rf = 0; rf < 2; rf++) {
+                if (!cycle(t, rf, ce, mm, mm == MAX ? r.setup : r.hold)) { used = true; continue; }
+                if (!r.valid && !md) continue;
+                used = true;
+                if (!d.has(mm, rf)) continue;
+                e.mm = mm; e.rf = rf; e.data = &d; e.clkTag = refTag; e.captureEdge = ce;
+                e.check = D.v[mm][rf];
+                e.unc = uncOf(t.clkEdge, ce, mm);
+                e.crpr = refTag >= 0 ? crprCredit(ci, t, D.refPin, refTag, D.clockFall ? FALL : RISE, mm) : 0;
+                e.captureTime = ctm; e.launchTime = lt; e.captureArr = lat;
+                e.capturePin = refTag >= 0 ? D.refPin : -1; e.captureRf = D.clockFall ? FALL : RISE; e.arc = nullptr; e.od = &D; e.maxDelay = md;
+                e.required = ctm + lat - e.check + (mm == MAX ? e.crpr - e.unc : e.unc - e.crpr);
+                e.slack = mm == MAX ? e.required - d.t[mm][rf] : d.t[mm][rf] - e.required;
+                fn(e);
+              }
             }
           }
         }
       }
       if (used) continue;
       // set_max_delay / set_min_delay on an otherwise unconstrained output.
-      for (int mm = 0; mm < 2; mm++) {
-        double lt = t.clkEdge >= 0 ? sdc.clocks[t.clkEdge / 2].wave[t.clkEdge % 2] : 0, ctm = lt;
-        bool md;
-        if (!resolveExc(t, pin, -1, mm, lt, ctm, md) || !md) continue;
+      for (int mm = 0; mm < 2; mm++)
         for (int rf = 0; rf < 2; rf++) {
-          if (!d.has(mm, rf)) continue;
+          if (!cycle(t, rf, -1, mm, 0) || !md || !d.has(mm, rf)) continue;
           e.mm = mm; e.rf = rf; e.data = &d; e.clkTag = -1; e.captureEdge = -1; e.check = 0; e.crpr = 0; e.unc = 0;
           e.captureTime = ctm; e.launchTime = lt; e.captureArr = 0; e.capturePin = -1; e.captureRf = 0; e.arc = nullptr; e.od = nullptr; e.maxDelay = true;
           e.required = ctm;
           e.slack = mm == MAX ? e.required - d.t[mm][rf] : d.t[mm][rf] - e.required;
           fn(e);
         }
-      }
     }
     return;
   }
@@ -1201,21 +1284,17 @@ void Sta::evalEndpoint(int ci, int pin, const std::function<void(const EndEval&)
     for (auto& k : C.arr[cp]) {
       const Tag kt = tags_[k.tag];
       if (!kt.isClk || !k.has(1 - mm, crf)) continue;
-      double cs = C.idealClk[cp] ? sdc.clocks[kt.clkEdge / 2].slew : C.slew[cp][1 - mm][crf];
+      double cs = C.idealClk[cp] ? sdc.clocks[kt.clkEdge / 2].slew[1 - mm][crf] : C.slew[cp][1 - mm][crf];
       double lat = k.t[1 - mm][crf] - sdc.clocks[kt.clkEdge / 2].wave[kt.clkEdge % 2];
       for (auto& d : C.arr[pin]) {
         const Tag t = tags_[d.tag];
-        double lt = t.clkEdge >= 0 ? sdc.clocks[t.clkEdge / 2].wave[t.clkEdge % 2] : 0;
         Rel r;
         if (t.clkEdge >= 0) r = relation(t.clkEdge, kt.clkEdge);
-        double ctm = lt + (mm == MAX ? r.setup : r.hold);
-        bool md;
-        if (!resolveExc(t, pin, kt.clkEdge, mm, lt, ctm, md)) continue;
-        if (!r.valid && !md) continue;
         double unc = uncOf(t.clkEdge, kt.clkEdge, mm);
         double crpr = -1;
         for (int rf = 0; rf < 2; rf++) {
-          if (!d.has(mm, rf) || a.delay[rf].empty()) continue;
+          if (!cycle(t, rf, kt.clkEdge, mm, mm == MAX ? r.setup : r.hold)) continue;
+          if ((!r.valid && !md) || !d.has(mm, rf) || a.delay[rf].empty()) continue;
           if (crpr < 0) crpr = crprCredit(ci, t, cp, k.tag, crf, mm);
           e.mm = mm; e.rf = rf; e.data = &d; e.clkTag = k.tag; e.captureEdge = kt.clkEdge;
           e.check = a.delay[rf].eval(cs, C.slew[pin][mm][rf]);
@@ -1292,12 +1371,10 @@ void Sta::pullRequired(int ci, int u) {
         if (db.isDriver(w)) continue;
         for (auto& r : R) {
           const Tag t = tags_[r.tag];
-          int nt = r.tag;
-          if (!t.isClk && thruFlag_[w]) { int e = advanceExc(t, w); if (e != t.exc) { Tag n = t; n.exc = e; nt = internTag(n); } }
-          Arr* q = findReq(w, nt);
-          if (!q) continue;
           bool id = t.isClk && clockIdeal(t.clkEdge);
           for (int rf = 0; rf < 2; rf++) {
+            Arr* q = findReq(w, wireTag(r.tag, w, rf));
+            if (!q) continue;
             r.t[MAX][rf] = std::min(r.t[MAX][rf], q->t[MAX][rf] - (id ? 0.f : (float)(C.wireDelay[w][MAX][rf] * sdc.derate[MAX][1][t.isClk])));
             r.t[MIN][rf] = std::max(r.t[MIN][rf], q->t[MIN][rf] - (id ? 0.f : (float)(C.wireDelay[w][MIN][rf] * sdc.derate[MIN][1][t.isClk])));
           }
@@ -1316,14 +1393,14 @@ void Sta::pullRequired(int ci, int u) {
             bool oe[2];
             outEdges(a, ri, oe);
             if (!oe[0] && !oe[1]) continue;
-            int nt = transitTag(ci, r.tag, P.inst, a, u, v, ri);
-            if (nt < 0) continue;
-            Arr* q = findReq(v, nt);
-            if (!q) continue;
             const Tag& t = tags_[r.tag];
-            bool id = t.isClk && clockIdeal(t.clkEdge) && tags_[nt].isClk;
+            int nt = -1;
             for (int ro = 0; ro < 2; ro++) {
               if (!oe[ro] || a.delay[ro].empty()) continue;
+              if (nt < 0 || excEdges_) nt = transitTag(r.tag, a, u, v, ri, ro);
+              Arr* q = nt < 0 ? nullptr : findReq(v, nt);
+              if (!q) continue;
+              bool id = t.isClk && clockIdeal(t.clkEdge) && tags_[nt].isClk;
               r.t[MAX][ri] = std::min(r.t[MAX][ri], q->t[MAX][ro] - (id ? 0.f : (float)(ad.d[MAX][ri][ro] * sdc.derate[MAX][0][t.isClk])));
               r.t[MIN][ri] = std::max(r.t[MIN][ri], q->t[MIN][ro] - (id ? 0.f : (float)(ad.d[MIN][ri][ro] * sdc.derate[MIN][0][t.isClk])));
             }
@@ -1400,13 +1477,13 @@ void Sta::updateRequired() {
   reqValid_ = true;
 }
 
-float Sta::edgeSlack(int pin, int rf) {
+float Sta::edgeSlack(int pin, int rf, int mm) {
   updateRequired();
   float s = kUnset;
   for (auto& c : corners)
     for (size_t i = 0; i < c.arr[pin].size() && i < c.req[pin].size(); i++) {
       const Arr &a = c.arr[pin][i], &r = c.req[pin][i];
-      if (a.has(MAX, rf) && r.t[MAX][rf] < kUnset / 2) s = std::min(s, r.t[MAX][rf] - a.t[MAX][rf]);
+      if (a.has(mm, rf) && std::fabs(r.t[mm][rf]) < kUnset / 2) s = std::min(s, mm == MAX ? r.t[mm][rf] - a.t[mm][rf] : a.t[mm][rf] - r.t[mm][rf]);
     }
   return s;
 }
@@ -1480,6 +1557,12 @@ double Sta::slewLimit(int pin, int c) const {
   if (sdc.maxTran > 0) l = std::min(l, sdc.maxTran);
   auto it = sdc.pinMaxTran.find(pin);
   if (it != sdc.pinMaxTran.end()) l = std::min(l, it->second);
+  if (!sdc.clkMaxTran.empty() && (size_t)pin < corners[c].arr.size())
+    for (auto& x : corners[c].arr[pin]) {
+      const Tag& t = tags_[x.tag];
+      auto k = t.clkEdge < 0 ? sdc.clkMaxTran.end() : sdc.clkMaxTran.find(t.clkEdge / 2);
+      if (k != sdc.clkMaxTran.end() && k->second[t.isClk ? 0 : 1] > 0) l = std::min(l, k->second[t.isClk ? 0 : 1]);
+    }
   return l;
 }
 double Sta::capLimit(int pin, int c) const {
@@ -1494,6 +1577,8 @@ double Sta::fanoutLimit(int pin) const {
   double l = kUnset;
   if (const LibPort* p = port(pin)) if (p->maxFanout > 0) l = p->maxFanout;
   if (sdc.maxFanout > 0) l = std::min(l, sdc.maxFanout);
+  auto it = sdc.pinMaxFanout.find(pin);
+  if (it != sdc.pinMaxFanout.end()) l = std::min(l, it->second);
   return l;
 }
 void Sta::drvViolations(std::vector<DrvItem>& out) {
@@ -1551,9 +1636,7 @@ bool Sta::prevPoint(int ci, int pin, int tag, int mm, int rf, int& ppin, int& pt
       for (auto& x : C.arr[d]) {
         if (!x.has(mm, rf)) continue;
         const Tag t = tags_[x.tag];
-        int nt = x.tag;
-        if (!t.isClk && thruFlag_[pin]) { int e = advanceExc(t, pin); if (e != t.exc) { Tag n = t; n.exc = e; nt = internTag(n); } }
-        if (nt != tag) continue;
+        if (wireTag(x.tag, pin, rf) != tag) continue;
         bool id = t.isClk && clockIdeal(t.clkEdge);
         consider(d, x.tag, rf, x.t[mm][rf] + (id ? 0.f : (float)(C.wireDelay[pin][mm][rf] * sdc.derate[mm][1][t.isClk])));
       }
@@ -1575,7 +1658,7 @@ bool Sta::prevPoint(int ci, int pin, int tag, int mm, int rf, int& ppin, int& pt
       if (!oe[rf] || a.delay[rf].empty()) continue;
       for (auto& x : C.arr[u]) {
         if (!x.has(mm, ri)) continue;
-        int nt = transitTag(ci, x.tag, P.inst, a, u, pin, ri);
+        int nt = transitTag(x.tag, a, u, pin, ri, rf);
         if (nt != tag) continue;
         const Tag& t = tags_[x.tag];
         bool id = t.isClk && clockIdeal(t.clkEdge) && tags_[nt].isClk;
@@ -1664,7 +1747,7 @@ bool Sta::worstPathTo(int endPin, int mm, TimingPath& p, int onlyExc) {
   for (size_t c = 0; c < corners.size(); c++)
     evalEndpoint((int)c, endPin, [&](const EndEval& e) {
       if (e.mm != mm || e.slack >= best) return;
-      if (onlyExc >= 0 && !matchExc(sdc.exceptions[onlyExc], onlyExc, tags_[e.data->tag], endPin, e.captureEdge, mm)) return;
+      if (onlyExc >= 0 && !matchExc(sdc.exceptions[onlyExc], onlyExc, tags_[e.data->tag], endPin, e.rf, e.captureEdge)) return;
       best = e.slack; keep = e; found = true;
     });
   if (!found) return false;
@@ -1678,13 +1761,17 @@ bool Sta::worstPathTo(int endPin, int mm, TimingPath& p, int onlyExc) {
   if (p.startPin >= 0 && db.pins[p.startPin].inst < 0) {
     auto it = inDelAtPin_.find(p.startPin);
     if (it != inDelAtPin_.end() && !clkAtPin_.count(p.startPin))
-      for (int k : it->second) if (sdc.inDelays[k].clock * 2 + sdc.inDelays[k].clockFall == p.launchEdge) { p.inputDelayClk = sdc.inDelays[k].clock; p.inputDelay = sdc.inDelays[k].v[mm][p.points[0].rf]; }
+      for (int k : it->second) {
+        const IoDelay& d = sdc.inDelays[k];
+        for (int edge : ioEdges(d, p.corner)) if (edge == p.launchEdge && d.has[mm]) { p.inputDelayClk = edge / 2; p.inputDelay = d.v[mm][p.points[0].rf]; p.inputLatency = ioLatency(d, edge, p.corner, mm); }
+        if (p.launchEdge < 0 && d.has[mm]) p.inputDelay = d.v[mm][p.points[0].rf];
+      }
   }
   if (p.capturePin >= 0) { int r2 = p.clkTag; tracePath(p.corner, p.capturePin, p.clkTag, 1 - mm, p.captureRf, p.clkPoints, r2); }
   p.group = p.captureEdge >= 0 ? sdc.clocks[p.captureEdge / 2].name : "**default**";
   for (size_t k = 0; k < sdc.exceptions.size(); k++) {
     const PathException& e = sdc.exceptions[k];
-    if (e.type == PathException::GROUP && (int)k != onlyExc && matchExc(e, (int)k, tags_[p.tag], endPin, p.captureEdge, mm)) p.group = e.group;
+    if (e.type == PathException::GROUP && (int)k != onlyExc && matchExc(e, (int)k, tags_[p.tag], endPin, p.endRf, p.captureEdge)) p.group = e.group;
   }
   return true;
 }

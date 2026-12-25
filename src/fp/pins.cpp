@@ -88,7 +88,7 @@ void placePins(Db& db, const PinOptions& o) {
       Rect r = ioPinShape(db, t->layer, edge, p).bloat(gap);
       bool bad = false;
       for (auto& q : pre) if (q.overlaps(r)) { bad = true; break; }
-      for (auto& q : o.exclude) if (q.contains(r.center())) bad = true;
+      for (auto& q : o.exclude) if (q.edge == edge && p >= q.lo && p <= q.hi) bad = true;
       if (!bad) v.push_back({edge, p});
     }
     if (rev) std::reverse(v.begin(), v.end());

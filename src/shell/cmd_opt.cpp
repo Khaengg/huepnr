@@ -86,8 +86,8 @@ static CtsOptions ctsOptions(Args& a) {
 static void registerCts() {
   const char* G = "clock tree";
   addCmd("clock_tree_synthesis", G, "build balanced buffer trees for the clock nets",
-         {"-buf_list", "-root_buf", "-clk_nets", "-sink_clustering_size", "-sink_clustering_max_diameter", "-max_slew", "-wire_unit", "-distance_between_buffers", "-num_static_layers", "-branching_point_buffers_distance", "-clustering_exponent", "-clustering_unbalance_ratio"},
-         {"-sink_clustering_enable", "-balance_leaves", "-post_cts_disable", "-obstruction_aware", "-apply_ndr", "-insertion_delay", "-skip_tuning"}, 0, 0, [](Args& a) {
+         {"-buf_list", "-root_buf", "-clk_nets", "-sink_clustering_size", "-sink_clustering_max_diameter", "-max_slew", "-wire_unit~", "-distance_between_buffers~", "-num_static_layers~", "-branching_point_buffers_distance~", "-clustering_exponent~", "-clustering_unbalance_ratio~"},
+         {"-sink_clustering_enable", "-balance_leaves", "-post_cts_disable~", "-obstruction_aware~", "-apply_ndr~", "-insertion_delay~", "-skip_tuning"}, 0, 0, [](Args& a) {
            needPlacement();
            CtsOptions o = ctsOptions(a);
            int n = app().cts.run(o);
@@ -106,7 +106,7 @@ void registerOpt() {
   const char* G = "optimisation";
   addCmd("check_incremental_timing", G, "compare the incrementally updated slacks with a calculation from scratch; returns the largest difference", {}, {}, 0, 0, [](Args& a) { a.ret(strf("%g", timingDrift() / sta().timeUnit)); });
   addCmd("repair_design", G, "buffer and size nets that violate slew, load, fanout or length limits",
-         {"-max_wire_length", "-slew_margin", "-cap_margin", "-max_utilization"}, {"-verbose", "-pre_placement"}, 0, 0, [](Args& a) {
+         {"-max_wire_length", "-slew_margin", "-cap_margin", "-max_utilization"}, {"-verbose", "-pre_placement~"}, 0, 0, [](Args& a) {
            needPlacement();
            RszOptions o = options(a);
            int n = app().rsz.repairDesign(o);
@@ -114,8 +114,8 @@ void registerOpt() {
            a.ret(strf("%d", n));
          });
   addCmd("repair_timing", G, "repair setup (default) and hold violations by sizing, buffering and pin swapping",
-         {"-setup_margin", "-hold_margin", "-max_utilization", "-repair_tns", "-max_passes", "-max_buffer_percent", "-slew_margin", "-cap_margin", "-recover_power", "-sequence"},
-         {"-setup", "-hold", "-allow_setup_violations", "-skip_pin_swap", "-skip_buffering", "-skip_sizing", "-post_route", "-skip_gate_cloning", "-skip_buffer_removal", "-verbose"}, 0, 0, [](Args& a) {
+         {"-setup_margin", "-hold_margin", "-max_utilization", "-repair_tns", "-max_passes", "-max_buffer_percent", "-slew_margin", "-cap_margin", "-recover_power", "-sequence~"},
+         {"-setup", "-hold", "-allow_setup_violations", "-skip_pin_swap", "-skip_buffering", "-skip_sizing", "-post_route", "-skip_gate_cloning~", "-skip_buffer_removal~", "-verbose"}, 0, 0, [](Args& a) {
            needPlacement();
            RszOptions o = options(a);
            o.postRoute = a.flag("-post_route");
@@ -137,7 +137,7 @@ void registerOpt() {
     for (auto& q : lc->ports) if (q.dir == PinDir::OUTPUT && (p.empty() || q.name == p) && !q.func.empty()) return q.func.nodes.back().op == LibFunc::ONE;
     throw Error("\"" + s + "\" is not the output of a tie cell");
   };
-  addCmd("insert_tiecells", G, "drive constant pins with tie cells, one per pin", {"-prefix"}, {}, 1, 2, [isHi](Args& a) {
+  addCmd("insert_tiecells", G, "drive constant pins with tie cells, one per pin", {"-prefix~"}, {}, 1, 2, [isHi](Args& a) {
     std::string hi, lo;
     for (auto& s : a.pos) (isHi(s) ? hi : lo) = s;
     app().rsz.insertTieCells(hi, lo);

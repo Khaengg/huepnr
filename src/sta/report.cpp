@@ -57,16 +57,14 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
   if (fs) pad += std::string(w, ' ');
   auto line = [&](double inc, double t, const std::string& d, const std::string& lead) { out("%s%*s%*s   %s", lead.c_str(), w, num(inc).c_str(), w, num(t).c_str(), d.c_str()); };
   auto tot = [&](double t, const std::string& d) { out("%s%*s%*s   %s", pad.c_str(), w, "", w, num(t).c_str(), d.c_str()); };
-  auto points = [&](const std::vector<PathPoint>& v, size_t from, double off, double& prev, int mm) {
-    (void)mm;
-    double carried = 0;
-    for (size_t i = from; i < v.size(); i++) {
+  // Points from .. to-1; input pins of cells only at the end or on request.
+  auto points = [&](const std::vector<PathPoint>& v, size_t from, size_t to, double off, double& prev) {
+    for (size_t i = from; i < to; i++) {
       const PathPoint& q = v[i];
       const Pin& P = db.pins[q.pin];
       double t = q.arrival + off;
       bool drv = db.isDriver(q.pin);
-      bool last = i + 1 == v.size();
-      if (!drv && !fi && !last && P.inst >= 0) { carried += 0; continue; }
+      if (!drv && !fi && i + 1 < to && P.inst >= 0) continue;
       std::string lead;
       if (ff) lead += drv ? strf("%7d", q.fanout) : std::string(7, ' ');
       if (fc) lead += drv ? strf("%*s", w, strf("%.*f", dg, q.cap / cu).c_str()) : std::string(w, ' ');
@@ -91,7 +89,7 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
         double src = p.points[0].arrival;
         line(src - prev, src, "clock source latency", pad);
         prev = src;
-        points(p.points, 0, 0, prev, p.mm);
+        points(p.points, 0, firstData + 1, 0, prev);
       } else {
         double t = p.points[firstData].arrival;
         line(t - prev, t, std::string("clock network delay (") + (k.propagated ? "propagated)" : "ideal)"), pad);
@@ -104,7 +102,7 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
         line(0, t, std::string(rfMark(q.rf)) + " " + db.pinName(q.pin) + " (" + (db.pins[q.pin].inst < 0 ? "in" : db.macOf(db.pins[q.pin].inst).name) + ")", lead);
       }
     } else {
-      double lat = k.srcLatency[p.mm] + (k.propagated ? 0 : k.latency[p.mm]);
+      double lat = p.inputLatency;
       line(lat, p.launchTime + lat, std::string("clock network delay (") + (k.propagated ? "propagated)" : "ideal)"), pad);
       prev = p.launchTime + lat;
     }
@@ -114,8 +112,8 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
       line(p.inputDelay, prev + p.inputDelay, "input external delay", pad);
       prev += p.inputDelay;
     }
-    points(p.points, 0, 0, prev, p.mm);
-  } else points(p.points, firstData + 1, 0, prev, p.mm);
+    points(p.points, 0, p.points.size(), 0, prev);
+  } else points(p.points, firstData + 1, p.points.size(), 0, prev);
   tot(p.arrival, "data arrival time");
   out(" ");
   prev = 0;
@@ -135,7 +133,7 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
       double src = p.clkPoints[0].arrival + off;
       line(src - prev, src, "clock source latency", pad);
       prev = src;
-      points(p.clkPoints, 0, off, prev, 1 - p.mm);
+      points(p.clkPoints, 0, p.clkPoints.size(), off, prev);
       cur = p.captureTime + p.captureLatency;
     } else {
       cur += p.captureLatency;
@@ -144,7 +142,7 @@ void reportPath(Sta& sta, const TimingPath& p, const std::string& format, const 
     double u = p.mm == MAX ? -p.uncertainty : p.uncertainty;
     if (std::fabs(u) > tol) { cur += u; line(u, cur, "clock uncertainty", pad); }
     if (std::fabs(p.crpr) > tol) { double c = p.mm == MAX ? p.crpr : -p.crpr; cur += c; line(c, cur, "clock reconvergence pessimism", pad); }
-    if (p.capturePin >= 0 && !(full && k.propagated)) tot(cur, std::string(rfMark(p.captureRf)) + " " + db.pinName(p.capturePin) + " (" + db.macOf(db.pins[p.capturePin].inst).name + ")");
+    if (p.capturePin >= 0 && !p.isOutputDelay && !(full && k.propagated)) tot(cur, std::string(rfMark(p.captureRf)) + " " + db.pinName(p.capturePin) + " (" + db.macOf(db.pins[p.capturePin].inst).name + ")");
   }
   if (!p.checkName.empty()) {
     double c = p.mm == MAX || p.isOutputDelay ? -p.check : p.check;

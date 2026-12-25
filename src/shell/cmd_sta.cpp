@@ -14,10 +14,11 @@ static Sta& sta() { return app().sta; }
 // -from/-through are answered exactly: the point lists become a temporary path group, so the
 // propagation keeps the worst arrival of the selected paths apart from all others.
 static std::vector<TimingPath> selectPaths(Args& a, int mm, int count, double limit) {
-  bool st = a.has("-from") || a.has("-through") || a.has("-rise_from") || a.has("-fall_from") || a.has("-rise_through") || a.has("-fall_through");
+  bool st = false;
+  for (const char* k : {"-from", "-rise_from", "-fall_from", "-through", "-rise_through", "-fall_through", "-rise_to", "-fall_to"}) st |= a.has(k);
   std::unordered_set<int> toPins, toClk;
   bool hasTo = false;
-  for (const char* k : {"-to", "-rise_to", "-fall_to"})
+  for (const char* k : {"-to"})
     if (a.has(k)) {
       hasTo = true;
       for (auto& o : resolve(a.str(k), "kcpi")) {
@@ -41,7 +42,7 @@ static std::vector<TimingPath> selectPaths(Args& a, int mm, int count, double li
   size_t keep = sta().sdc.exceptions.size();
   // Reuse the constraint parser through a group_path command.
   std::vector<std::string> cmd = {"group_path", "-name", e.group};
-  for (const char* k : {"-from", "-rise_from", "-fall_from", "-through", "-rise_through", "-fall_through"})
+  for (const char* k : {"-from", "-rise_from", "-fall_from", "-through", "-rise_through", "-fall_through", "-rise_to", "-fall_to"})
     for (auto& v : a.all(k)) { cmd.push_back(k); cmd.push_back(v); }
   std::string r;
   size_t lg = sta().sdc.log.size();
@@ -85,8 +86,8 @@ void registerSta() {
   std::vector<const char*> pathKeys = {"-from", "-to", "-through", "-rise_from", "-fall_from", "-rise_to", "-fall_to", "-rise_through", "-fall_through", "-class"};
   auto keys = pathKeys;
   for (const char* k : {"-path_delay", "-delay_type", "-format", "-path_type", "-fields", "-digits", "-group_count", "-endpoint_count", "-group_path_count", "-max_paths", "-slack_max", "-slack_lesser_than", "-corner"}) keys.push_back(k);
-  addCmd("report_checks", G, "report the worst timing paths", keys, {"-unconstrained", "-nets", "-capacitance", "-transition_time", "-input_pins"}, 0, 0, reportChecks);
-  addCmd("report_timing", G, "same as report_checks", keys, {"-unconstrained", "-nets", "-capacitance", "-transition_time", "-input_pins"}, 0, 0, reportChecks);
+  addCmd("report_checks", G, "report the worst timing paths", keys, {"-unconstrained~", "-nets", "-capacitance", "-transition_time", "-input_pins"}, 0, 0, reportChecks);
+  addCmd("report_timing", G, "same as report_checks", keys, {"-unconstrained~", "-nets", "-capacitance", "-transition_time", "-input_pins"}, 0, 0, reportChecks);
   auto mmOf = [](Args& a) { return a.flag("-min") || a.flag("-hold") ? MIN : MAX; };
   addCmd("report_wns", G, "worst negative slack", {}, {"-max", "-min", "-setup", "-hold"}, 0, 0, [mmOf](Args& a) { out("wns %s %.4f", mmOf(a) == MAX ? "max" : "min", sta().wns(mmOf(a)) / sta().timeUnit); });
   addCmd("report_tns", G, "total negative slack", {}, {"-max", "-min", "-setup", "-hold"}, 0, 0, [mmOf](Args& a) { out("tns %s %.4f", mmOf(a) == MAX ? "max" : "min", sta().tns(mmOf(a)) / sta().timeUnit); });
@@ -175,7 +176,7 @@ void registerSta() {
     sta().par.invalidateAll();
     sta().invalidate();
   });
-  addCmd("set_layer_rc", G, "resistance and capacitance per micron of a layer, or via resistance", {"-layer", "-via", "-resistance", "-capacitance", "-corner"}, {}, 0, 0, [](Args& a) {
+  addCmd("set_layer_rc", G, "resistance and capacitance per micron of a layer, or via resistance", {"-layer", "-via", "-resistance", "-capacitance", "-corner~"}, {}, 0, 0, [](Args& a) {
     if (a.has("-via")) { db().tech.layers[needLayer(a.str("-via"))].cutRes = a.num("-resistance", 0) * sta().resUnit * 1e3; for (auto& v : db().tech.vias) if (v.cut == needLayer(a.str("-via"))) v.res = 0; }
     else {
       Layer& L = db().tech.layers[needLayer(a.str("-layer"))];

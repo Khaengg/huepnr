@@ -31,8 +31,8 @@ void registerIo() {
     if (a.has("-corner")) { c = sta().findCorner(a.str("-corner")); if (c < 0) c = sta().defineCorner(a.str("-corner")); }
     for (auto& f : a.pos) sta().addLiberty(f, c);
   };
-  addCmd("read_liberty", G, "read Liberty timing libraries", {"-corner"}, {"-min", "-max", "-infer_latches"}, 1, -1, lib);
-  addCmd("read_lib", G, "same as read_liberty", {"-corner"}, {"-min", "-max"}, 1, -1, lib);
+  addCmd("read_liberty", G, "read Liberty timing libraries", {"-corner"}, {"-min~", "-max~", "-infer_latches"}, 1, -1, lib);
+  addCmd("read_lib", G, "same as read_liberty", {"-corner"}, {"-min~", "-max~"}, 1, -1, lib);
   addCmd("read_verilog", G, "read gate-level Verilog", {}, {}, 1, -1, [](Args& a) { for (auto& f : a.pos) readVerilog(f); });
   addCmd("link_design", G, "build the netlist of the top module", {}, {}, 1, 1, [](Args& a) {
     linkDesign(db(), a.pos[0]);

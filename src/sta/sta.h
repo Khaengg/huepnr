@@ -95,7 +95,7 @@ struct TimingPath {
   std::string checkName;       // "library setup time", ...
   std::string group;
   int inputDelayClk = -1;
-  double inputDelay = 0;
+  double inputDelay = 0, inputLatency = 0;  // of the clock behind the external delay
   std::vector<PathPoint> points;     // launch clock path followed by data path
   std::vector<PathPoint> clkPoints;  // capture clock path
 };
@@ -151,7 +151,7 @@ class Sta {
   bool isClockNet(int net);
   int clockOfPin(int pin);           // first clock index or -1
   double clockArrival(int pin, int mm = MAX, int corner = 0);  // latency at a register clock pin
-  float edgeSlack(int pin, int rf);  // setup slack of one edge, worst over corners and tags
+  float edgeSlack(int pin, int rf, int mm = MAX);  // slack of one edge, worst over corners and tags
   bool isRegClk(int pin) const;      // clock pin of a sequential cell
   const std::vector<int>& endpoints() const { return endpoints_; }
   const std::vector<int>& levelOrder() { refreshOrder(); return order_; }
@@ -223,21 +223,28 @@ class Sta {
   void startRequired(int c, int pin);  // unset, or the check for endpoints
   void pullRequired(int c, int pin);   // from the fanout; also sets the slack
   int internTag(const Tag& t);
-  int advanceExc(const Tag& t, int pin);
-  int launchExc(int pin);
+  // Exception states of a path that starts at a pin or passes it with an edge.
+  int advanceExc(const Tag& t, int pin, int rf);
+  int launchExc(int pin, int rf);
+  int wireTag(int tag, int loadPin, int rf);
   Rel relation(int launchEdge, int captureEdge);
   // Resolves exceptions; returns false for a false path.
-  bool resolveExc(const Tag& t, int endPin, int captureEdge, int mm, double& launchTime, double& captureTime, bool& maxDelay);
-  bool matchExc(const PathException& e, int id, const Tag& t, int endPin, int captureEdge, int mm) const;
+  bool resolveExc(const Tag& t, int endPin, int endRf, int captureEdge, int mm, double& launchTime, double& captureTime, bool& maxDelay);
+  bool matchExc(const PathException& e, int id, const Tag& t, int endPin, int endRf, int captureEdge) const;
   double crprCredit(int c, const Tag& launch, int capturePin, int captureTag, int captureRf, int mm);
-  int transitTag(int c, int tag, int inst, const LibArc& a, int fromPin, int toPin, int rfIn);
+  int transitTag(int tag, const LibArc& a, int fromPin, int toPin, int rfIn, int rfOut);
   bool prevPoint(int c, int pin, int tag, int mm, int rf, int& ppin, int& ptag, int& prf);
   void tracePath(int c, int pin, int tag, int mm, int rf, std::vector<PathPoint>& pts, int& rootTag);
   bool clockIdeal(int clkEdge) const { return !sdc.clocks[clkEdge / 2].propagated; }
   void fillPath(TimingPath& p, const EndEval& e, int endPin);
   int constValue(int pin) const { return constVal_.empty() ? 2 : constVal_[pin]; }
   void propagateConstants();
-  double clkLatency(int clkEdge, int mm, bool io) const;
+  double clkLatency(int clkEdge, int mm) const;
+  // Clock edges that an external delay counts from, and the latency in front of it.
+  std::vector<int> ioEdges(const IoDelay& d, int c) const;
+  double ioLatency(const IoDelay& d, int clkEdge, int c, int mm, int* refTag = nullptr) const;
+  void checkReferences();
+  void endClocks(ArrVec& v, int pin) const;
 
   uint64_t rev_ = 0;
   uint64_t graphRev_ = ~0ull;
@@ -250,9 +257,9 @@ class Sta {
   std::vector<int> arcBase_;             // per inst
   std::vector<char> isEnd_, isSrc_, thruFlag_;
   std::vector<int> endpoints_;
-  std::vector<std::vector<int>> clkDefs_;     // pin -> clocks defined there (sparse through map)
   std::unordered_map<int, std::vector<int>> clkAtPin_;
   std::unordered_map<int, std::vector<int>> inDelAtPin_, outDelAtPin_;
+  std::unordered_map<int, std::vector<int>> refIn_, refOut_;  // reference pin -> ports whose delays count from it
   std::vector<std::array<float, 2>> epSlack_;
   std::vector<std::array<int8_t, 2>> epCorner_;
   std::vector<Tag> tags_;
@@ -267,8 +274,8 @@ class Sta {
   bool reqLocal_ = false;      // required times are complete except around touched_
   std::vector<int8_t> constVal_;
   bool useCrpr_ = false;
-  std::vector<std::pair<int, int>> loopArcs_;  // broken timing loops (from, to)
-  std::set<std::pair<int, int>> loopSet_;
+  bool excEdges_ = false;      // some exception depends on rise or fall
+  std::set<std::pair<int, int>> loopSet_;  // broken timing loops (from, to)
   std::mutex* tagMu_;
 };
 

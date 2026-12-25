@@ -84,6 +84,7 @@ bool evalScript(const std::string& script, std::string& result) {
 struct Cmd {
   std::string name, group, help;
   std::vector<std::string> keys, flags;
+  std::set<std::string> noEffect, told;
   int minPos, maxPos;
   CmdFn fn;
 };
@@ -91,8 +92,8 @@ static std::map<std::string, Cmd>& table() { static std::map<std::string, Cmd> t
 
 static std::string usage(const Cmd& c) {
   std::string s = c.name;
-  for (auto& f : c.flags) s += " [" + f + "]";
-  for (auto& k : c.keys) s += " [" + k + " value]";
+  for (auto& f : c.flags) if (!c.noEffect.count(f)) s += " [" + f + "]";
+  for (auto& k : c.keys) if (!c.noEffect.count(k)) s += " [" + k + " value]";
   if (c.maxPos != 0) s += c.minPos > 0 ? " args" : " [args]";
   return s;
 }
@@ -127,6 +128,7 @@ static int dispatch(ClientData cd, Tcl_Interp* ip, int objc, Tcl_Obj* const objv
         if (i + 1 >= a.raw.size()) throw Error("option " + hit[0].first + " needs a value");
         a.kv.emplace_back(hit[0].first, a.raw[++i]);
       } else a.kv.emplace_back(hit[0].first, "1");
+      if (c.noEffect.count(hit[0].first) && c.told.insert(hit[0].first).second) warn("TCL", 2, "%s: %s has no effect in this tool", c.name.c_str(), hit[0].first.c_str());
     }
     if ((int)a.pos.size() < c.minPos || (c.maxPos >= 0 && (int)a.pos.size() > c.maxPos)) throw Error("wrong number of arguments\nusage: " + usage(c));
     c.fn(a);
@@ -154,8 +156,16 @@ void addCmd(const char* name, const char* group, const char* help, std::vector<c
   c.name = name;
   c.group = group;
   c.help = help;
-  c.keys.assign(keys.begin(), keys.end());
-  c.flags.assign(flags.begin(), flags.end());
+  auto take = [&](const std::vector<const char*>& in, std::vector<std::string>& to) {
+    to.clear();
+    for (std::string s : in) {
+      if (s.back() == '~') { s.pop_back(); c.noEffect.insert(s); }
+      to.push_back(s);
+    }
+  };
+  c.noEffect.clear();
+  take(keys, c.keys);
+  take(flags, c.flags);
   c.minPos = minPos;
   c.maxPos = maxPos;
   c.fn = std::move(fn);
@@ -310,6 +320,14 @@ proc remove_from_collection {a b} {
   foreach x $a { if {[lsearch -exact $b $x] < 0} { lappend r $x } }
   return $r
 }
+# Constraint files write bus bits without braces, as in [get_ports a[3]] or a[*].
+if {[info commands ::unknown] ne ""} { rename ::unknown ::unknown_command } else {
+  proc ::unknown_command {args} { return -code error "invalid command name \"[lindex $args 0]\"" }
+}
+proc ::unknown {args} {
+  if {[llength $args] == 1 && [regexp {^(\*|\d+(:\d+)?)$} [lindex $args 0]]} { return "\[[lindex $args 0]\]" }
+  return [uplevel 1 [linsert $args 0 ::unknown_command]]
+}
 )TCL";
 
 void registerAll() {
@@ -327,6 +345,9 @@ void registerAll() {
       if (!globMatch(a.pos[0], c.first)) continue;
       out("%s - %s", c.first.c_str(), c.second.help.c_str());
       out("  usage: %s", usage(c.second).c_str());
+      std::string no;
+      for (auto& o : c.second.noEffect) no += " " + o;
+      if (!no.empty()) out("  accepted without effect:%s", no.c_str());
     }
   });
   addCmd("redirect", "shell", "send the report output of a script to a file or a variable", {"-file", "-variable"}, {"-append", "-tee"}, 1, 2, [](Args& a) {

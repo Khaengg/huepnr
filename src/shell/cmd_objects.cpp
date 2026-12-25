@@ -25,6 +25,8 @@ static bool property(const Obj& o, const std::string& p, std::string& v) {
   auto pinProp = [&](int pin) {
     if (p == "slack_max" || p == "setup_slack") v = slackStr(sta().pinSlack(pin, MAX));
     else if (p == "slack_min" || p == "hold_slack") v = slackStr(sta().pinSlack(pin, MIN));
+    else if (p == "slack_max_rise" || p == "slack_max_fall") v = slackStr(sta().edgeSlack(pin, p == "slack_max_rise" ? RISE : FALL, MAX));
+    else if (p == "slack_min_rise" || p == "slack_min_fall") v = slackStr(sta().edgeSlack(pin, p == "slack_min_rise" ? RISE : FALL, MIN));
     else if (p == "actual_max_transition" || p == "slew" || p == "slew_max") v = strf("%.6g", sta().pinSlew(pin) / sta().timeUnit);
     else if (p == "arrival" || p == "arrival_max") v = slackStr(sta().pinArrival(pin));
     else if (p == "arrival_min") v = slackStr(sta().pinArrival(pin, MIN));

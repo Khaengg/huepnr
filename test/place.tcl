@@ -40,4 +40,14 @@ check "setup did not get worse: $setup, now [worst_slack -max]" [expr {[worst_sl
 detailed_placement
 same "problems at the end" [check_placement] 0
 near "incremental timing" [check_incremental_timing] 0 1e-6
+# Pins stay away from excluded parts of the boundary.
+place_pins -hor_layers $pdk(io_hor) -ver_layers $pdk(io_ver) -exclude left:* -exclude right:*
+lassign [die_area] x0 y0 x1 y1
+set side 0
+foreach p [concat [all_inputs] [all_outputs]] {
+  lassign [get_property $p bbox] a b c d
+  if {$b > $y0 + 0.001 && $d < $y1 - 0.001} { incr side }
+}
+same "pins on the excluded sides" $side 0
+fails "an unknown side" {place_pins -hor_layers $pdk(io_hor) -ver_layers $pdk(io_ver) -exclude middle:*}
 finish

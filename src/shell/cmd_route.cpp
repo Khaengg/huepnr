@@ -64,14 +64,14 @@ static void useExtracted() {
 
 static void registerExtraction() {
   const char* G = "extraction";
-  addCmd("extract_parasitics", G, "extract resistance and capacitance of the detailed routes and use them for timing", {"-ext_model_file", "-corner", "-corner_cnt", "-max_res", "-coupling_threshold", "-context_depth", "-cc_model"}, {"-lef_res"}, 0, 0, [](Args& a) {
+  addCmd("extract_parasitics", G, "extract resistance and capacitance of the detailed routes and use them for timing", {"-ext_model_file", "-corner~", "-corner_cnt~", "-max_res~", "-coupling_threshold~", "-context_depth~", "-cc_model~"}, {"-lef_res~"}, 0, 0, [](Args& a) {
     if (a.has("-ext_model_file")) app().rcx.rules.load(a.str("-ext_model_file"));
     else if (!app().rcx.rules.loaded()) info("RCX", 1, "no rule file: wires get the flat capacitance of their layer");
     if (app().rcx.run(true) == 0) throw Error("there are no detailed routes to extract");
     useExtracted();
   });
   addCmd("write_spef", G, "write extracted parasitics", {}, {}, 1, 1, [](Args& a) { writeSpef(db(), app().rcx, a.pos[0]); });
-  addCmd("read_spef", G, "read parasitics and use them for timing", {"-corner", "-path", "-coupling_reduction_factor"}, {"-keep_capacitive_coupling", "-reduce", "-increment", "-min", "-max"}, 1, 1, [](Args& a) {
+  addCmd("read_spef", G, "read parasitics and use them for timing", {"-corner~", "-path~", "-coupling_reduction_factor~"}, {"-keep_capacitive_coupling~", "-reduce~", "-increment~", "-min~", "-max~"}, 1, 1, [](Args& a) {
     std::vector<std::pair<int, RcTree>> t;
     readSpef(db(), a.pos[0], t);
     if (t.empty()) throw Error("no net of this design is in the file");
@@ -136,8 +136,7 @@ void registerRoute() {
     if (v < 0 || v > 1) throw Error("the adjustment must be between 0 and 1");
     for (int l = r.first; l <= r.second; l++) db().tech.rl(l).adjust = v;
   });
-  addCmd("set_macro_extension", G, "accepted for compatibility, has no effect", {}, {}, 0, 1, [](Args&) {});
-  addCmd("global_route", G, "plan the nets on a tile grid", {"-guide_file", "-congestion_iterations", "-congestion_report_file", "-tile_tracks"}, {"-verbose", "-allow_congestion", "-quiet"}, 0, 0, [](Args& a) {
+  addCmd("global_route", G, "plan the nets on a tile grid", {"-guide_file", "-congestion_iterations", "-congestion_report_file~", "-tile_tracks"}, {"-verbose", "-allow_congestion", "-quiet"}, 0, 0, [](Args& a) {
     GrtOptions o = grtOptions();
     o.iterations = std::min(60, a.integer("-congestion_iterations", 25));
     o.tileTracks = std::max(5, a.integer("-tile_tracks", 15));
@@ -152,9 +151,11 @@ void registerRoute() {
     useGlobalParasitics();
   });
   addCmd("detailed_route", G, "route the nets on tracks without rule violations",
-         {"-output_drc", "-output_maze", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step", "-or_seed", "-or_k", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer", "-via_in_pin_top_layer", "-repair_pdn_vias", "-min_access_points", "-nets"},
-         {"-quiet", "-changed", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
+         {"-output_drc", "-output_maze~", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step~", "-or_seed~", "-or_k~", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer~", "-via_in_pin_top_layer~", "-repair_pdn_vias~", "-min_access_points~", "-nets"},
+         {"-quiet", "-changed", "-no_pin_access~", "-save_guide_updates~", "-clean_patches~"}, 0, 0, [](Args& a) {
     DrtOptions o = drtOptions();
+    if (a.has("-bottom_routing_layer")) o.minLevel = levelRange(a.str("-bottom_routing_layer")).first;
+    if (a.has("-top_routing_layer")) o.maxLevel = levelRange(a.str("-top_routing_layer")).second;
     if (a.flag("-changed")) {
       o.nets = changedNets(db());
       if (o.nets.empty()) { info("DRT", 14, "all routes fit the placement"); a.ret("0"); return; }
