@@ -389,9 +389,8 @@ void Placer::timingWeights() {
   if (opt.verbose) info("GPL", 10, "timing: worst slack %.4f, %d nets pulled harder", wns / sta->timeUnit, cnt);
 }
 
-// Cells grow where the global router fills more than this share of the tracks.
-static const float kHot = getenv("HOT") ? atof(getenv("HOT")) : 1.0f;
-static const float kMaxInflation = getenv("MAXI") ? atof(getenv("MAXI")) : 2.0f;
+// Cells grow where the map of the router is above one, by up to this factor.
+const float kMaxInflation = 3.f;
 
 bool Placer::inflate(const std::vector<float>& x, const std::vector<float>& y) {
   int gx, gy;
@@ -404,8 +403,8 @@ bool Placer::inflate(const std::vector<float>& x, const std::vector<float>& y) {
   for (int i = 0; i < nMov; i++) {
     int a = std::min(gx - 1, std::max(0, (int)((x[i] - X0) / (X1 - X0) * gx))), b = std::min(gy - 1, std::max(0, (int)((y[i] - Y0) / (Y1 - Y0) * gy)));
     float c = r[(size_t)b * gx + a];
-    if (c <= kHot) continue;
-    float t = std::min(kMaxInflation, infl[i] * std::min(1.4f, c * c / (kHot * kHot)));
+    if (c <= 1) continue;
+    float t = std::min(kMaxInflation, infl[i] * std::min(1.4f, c * c));
     add += (t - infl[i]) * w[i] * h[i];
     infl[i] = t;
     hot++;

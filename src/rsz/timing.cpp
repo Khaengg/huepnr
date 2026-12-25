@@ -294,7 +294,6 @@ int Resizer::repairSetup(const RszOptions& o) {
   }
   if (o.verbose) out("  %-10s %10s %12s %8s %9s %9s %9s", "step", "wns", "tns", "paths", "resized", "buffers", "area");
   auto line = [&](const char* s) {
-    if (getenv("LR_DEBUG")) out("   t=%.2f", tm.sec());
     if (o.verbose) out("  %-10s %10.4f %12.3f %8d %9d %9d %9.0f", s, sta_.wns(MAX) / sta_.timeUnit, sta_.tns(MAX) / sta_.timeUnit, sta_.violations(MAX), st_.resized, st_.buffers, usedArea_);
   };
   line("start");
@@ -380,34 +379,49 @@ int Resizer::repairHold(const RszOptions& o) {
       N.pins.push_back(at);
     }
     int made = 0;
-    for (auto& kv : byNet) {
-      int n = kv.first;
-      if (db_.nets[n].dontTouch || st_.buffers >= maxBuf) continue;
-      double need = kv.second.need, room = kUnset, cl = 0;
-      const std::vector<int>& pins = kv.second.pins;
-      for (int p : pins) {
+    struct Group { int net; double need; std::vector<int> pins; };
+    std::vector<Group> work;
+    for (auto& kv : byNet) if (!db_.nets[kv.first].dontTouch) work.push_back({kv.first, kv.second.need, kv.second.pins});
+    while (!work.empty() && st_.buffers < maxBuf) {
+      Group g = std::move(work.back());
+      work.pop_back();
+      double room = kUnset, cl = 0;
+      Rect box = Rect::empty();
+      for (int p : g.pins) {
         room = std::min(room, roomOf(p));
         cl += std::max(sta_.pinCap(p, 0), sta_.pinCap(p, 1));
+        if (db_.pinPlaced(p)) box.merge(db_.pinLoc(p));
       }
-      double slew = sta_.pinSlew(pins[0], MIN);
+      if (box.isEmpty()) continue;
+      cl += (db_.toUm(box.w()) + db_.toUm(box.h())) * sta_.par.signal.c;
+      double slew = sta_.pinSlew(g.pins[0], MIN), slewMax = sta_.slewLimit(g.pins[0]) * slewKeep_;
       const Buf* pick = nullptr;
       double pd = 0;
+      bool fits = false;  // some buffer can drive all of the loads
       for (auto& b : holdBufs_) {
+        if (b.maxCap > 0 && cl > b.maxCap * capKeep_) continue;
         // The fast edge counts for hold, the slow one for setup.
         double s, dmax = sta_.cellDelay(*b.lc, b.lc->bufOut, slew, cl, &s), dmin = kUnset;
+        if (slewMax > 0 && s > slewMax) continue;
+        fits = true;
         for (int ai : b.lc->arcsTo[b.lc->bufOut]) for (int rf = 0; rf < 2; rf++) { double x, y; if (b.lc->arcs[ai].delay[rf].empty()) continue; sta_.gateDelay(*b.lc, b.lc->arcs[ai], rf, slew, cl, x, y); dmin = std::min(dmin, x); }
         if (dmax > room) continue;
         // Enough delay with the least area; otherwise the most delay per area.
-        bool enough = dmin >= need, had = pick && pd >= need;
+        bool enough = dmin >= g.need, had = pick && pd >= g.need;
         bool better = !pick || (enough && !had) || (enough && had && b.area < pick->area) || (!enough && !had && dmin / b.area > pd / pick->area);
         if (better) { pick = &b; pd = dmin; }
       }
-      if (!pick) { blocked += (int)pins.size(); continue; }
+      if (!fits && g.pins.size() > 1) {  // too much load for one buffer: halves
+        bool wide = box.w() >= box.h();
+        std::sort(g.pins.begin(), g.pins.end(), [&](int a, int b) { Point p = db_.pinLoc(a), q = db_.pinLoc(b); return wide ? (p.x != q.x ? p.x < q.x : a < b) : (p.y != q.y ? p.y < q.y : a < b); });
+        size_t h = g.pins.size() / 2;
+        work.push_back({g.net, g.need, std::vector<int>(g.pins.begin(), g.pins.begin() + h)});
+        work.push_back({g.net, g.need, std::vector<int>(g.pins.begin() + h, g.pins.end())});
+        continue;
+      }
+      if (!pick) { blocked += (int)g.pins.size(); continue; }
       if (!areaLeft(o, pick->area)) continue;
-      Rect box = Rect::empty();
-      for (int p : pins) if (db_.pinPlaced(p)) box.merge(db_.pinLoc(p));
-      if (box.isEmpty()) continue;
-      insertBuffer(n, pins, pick->macro, box.center(), "hold");
+      insertBuffer(g.net, g.pins, pick->macro, box.center(), "hold");
       made++;
       st_.buffers++;
     }

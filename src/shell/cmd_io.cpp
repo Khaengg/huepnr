@@ -5,6 +5,7 @@
 #include "io/io.h"
 #include "shell/shell.h"
 #include "ui/html.h"
+#include "ui/image.h"
 #include "util/log.h"
 #include "util/parallel.h"
 
@@ -66,6 +67,29 @@ void registerIo() {
     o.ir = &irMaps();
     size_t n = writeHtml(db(), sta(), app().grt, o);
     info("GUI", 6, "wrote %s, %.1f MB", o.file.c_str(), n / 1048576.0);
+  });
+  addCmd("save_image", G, "draw the layout into a PNG file; -area is in um, -highlight takes nets and cells", {"-width", "-area", "-layers", "-highlight"}, {"-no_cells", "-no_power", "-no_routes"}, 1, 1, [](Args& a) {
+    ImageOptions o;
+    o.file = a.pos[0];
+    o.width = a.integer("-width", 1600);
+    if (a.has("-area")) {
+      auto v = a.nums("-area");
+      if (v.size() != 4 || v[2] <= v[0] || v[3] <= v[1]) throw Error("-area takes {x1 y1 x2 y2} in um");
+      o.area = Rect(db().toDbu(v[0]), db().toDbu(v[1]), db().toDbu(v[2]), db().toDbu(v[3]));
+    }
+    if (a.has("-layers")) {
+      o.layers.assign(db().tech.layers.size(), 0);
+      for (auto& n : a.list("-layers")) { int l = db().tech.findLayer(n); if (l < 0) throw Error("no layer named \"" + n + "\""); o.layers[l] = 1; }
+    }
+    o.cells = !a.flag("-no_cells");
+    o.grid = !a.flag("-no_power");
+    o.routes = !a.flag("-no_routes");
+    if (a.has("-highlight")) for (auto& q : resolve(a.str("-highlight"), "nc")) {
+      if (q.kind == Obj::NET) o.nets.push_back(q.id);
+      else if (q.kind == Obj::CELL) o.insts.push_back(q.id);
+    }
+    saveImage(db(), o);
+    info("GUI", 10, "wrote %s", o.file.c_str());
   });
   addCmd("write_guides", G, "write the global routing guides", {}, {}, 1, 1, [](Args& a) { writeGuides(db(), a.pos[0]); });
   addCmd("read_guides", G, "read routing guides", {}, {}, 1, 1, [](Args& a) { readGuides(db(), a.pos[0]); });

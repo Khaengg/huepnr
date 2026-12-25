@@ -247,7 +247,7 @@ int Resizer::sizeSweep(const RszOptions& o) {
     double core = db_.toUm2(db_.coreArea()), lim = (o.maxUtil > 0 ? o.maxUtil / 100 : 0.9) * core;
     if (core > 0 && usedArea_ > 0.93 * lim) worth = 1 + 40 * std::max(0.0, usedArea_ / lim - 0.93);
   }
-  static const double hyst = getenv("HYST") ? atof(getenv("HYST")) : 0.01;
+  const double hyst = 0.01;  // a new size has to be better by this share of the cost
   int changed = 0;
   std::vector<int> pick(db_.insts.size(), -1);
   for (int l = maxL; l >= 0; l--) {
@@ -363,12 +363,11 @@ int Resizer::sizeLagrange(const RszOptions& o, int iterations) {
   int stall = 0, total = 0;
   for (int k = 0; k < iterations; k++) {
     updatePrices(o);
-    computeShare(k == 0 ? 0 : getenv("KEEP") ? atof(getenv("KEEP")) : 0.6);
+    computeShare(k == 0 ? 0 : 0.6);
     computeFlow(o);
     int n = sizeSweep(o);
     sta_.updateRequired();
     double j = objective(o);
-    if (getenv("LR_DEBUG")) out("   lr %d: price %.2f changed %d wns %.4f tns %.3f area %.0f J %.4f", k, price_, n, sta_.worstSlack(MAX), sta_.tns(MAX), usedArea_, j);
     if (j < bj - 1e-5) { bj = j; save(); stall = 0; } else stall++;
     if (n == 0 || stall > 14) break;
   }

@@ -116,10 +116,9 @@ void registerSta() {
   addCmd("report_power", G, "power estimate from default activities", {"-activity"}, {}, 0, 0, [](Args& a) {
     if (a.has("-activity")) sta().defaultActivity = a.num("-activity", 0.1);
     auto r = sta().computePower();
-    double u = sta().powerUnit > 0 ? 1.0 : 1.0;
     out("Power (mW), input activity %.2f", sta().defaultActivity);
     out("%-14s %12s %12s %12s %12s", "Group", "Internal", "Switching", "Leakage", "Total");
-    auto row = [&](const char* n, const Sta::Power& p) { out("%-14s %12.4g %12.4g %12.4g %12.4g", n, p.internal * u, p.switching * u, p.leakage * u, p.total() * u); };
+    auto row = [&](const char* n, const Sta::Power& p) { out("%-14s %12.4g %12.4g %12.4g %12.4g", n, p.internal, p.switching, p.leakage, p.total()); };
     row("Sequential", r.seq); row("Combinational", r.comb); row("Clock", r.clock); row("Macro", r.macro); row("Total", r.total);
     metric("power_total_mW", r.total.total());
   });

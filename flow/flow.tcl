@@ -73,7 +73,7 @@ array set cfg {
   timing_driven 1 routability_driven 1
   setup_margin 0.0 hold_margin 0.0
   slew_margin 10 cap_margin 10
-  route_iterations 40
+  route_iterations 64
   gds 1
 }
 set cfg(dir) [expr {[file isdirectory $design] ? [file normalize $design] : "$root/examples/$design"}]
@@ -130,7 +130,7 @@ stage place {
   fix_setup
   timing_note "after repair_timing"
   detailed_placement
-  improve_placement
+  if {$cfg(routability_driven)} { improve_placement -routability_driven } else { improve_placement }
   check_placement
   estimate_parasitics -placement
   timing_note "placed"

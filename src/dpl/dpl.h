@@ -1,5 +1,6 @@
 // HuePnR - legalization, detailed placement, fillers and placement checks.
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@ LegalizeResult legalize(Db& db, bool verbose = true);
 struct DetailOptions {
   int passes = 2;
   const std::vector<float>* netWeight = nullptr;  // per database net
+  // Track usage on a grid over the die, one meaning full. Cells do not crowd where it has no room.
+  std::function<bool(int& nx, int& ny, std::vector<float>& ratio)> congestion;
   bool verbose = true;
 };
 // Swaps, moves, reorders, shifts and mirrors legal cells to shorten wires.

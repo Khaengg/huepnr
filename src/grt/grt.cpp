@@ -39,6 +39,7 @@ void GlobalRouter::setup(const GrtOptions& o) {
   nx_ = std::max(1, db_.die.w() / tile_);
   ny_ = std::max(1, db_.die.h() / tile_);
   horiz_.assign(L_ + 1, 0);
+  share_.assign(L_ + 1, 0);
   size_t n = (size_t)nx_ * ny_;
   cap_.assign(L_ + 1, std::vector<float>(n, 0));
   dem_.assign(L_ + 1, std::vector<float>(n, 0));
@@ -83,6 +84,7 @@ void GlobalRouter::setup(const GrtOptions& o) {
       for (int k = a; k <= b; k++) iv[k].emplace_back(H ? r.lx : r.ly, H ? r.hx : r.hy);
     }
     double adj = L.adjust > 0 ? L.adjust : l == opt_.minLevel ? 0.3 : 0.15;
+    share_[l] = (float)adj;
     int len = H ? nx_ : ny_;
     for (int k = 0; k < tg->count; k++) {
       int c = tg->start + k * tg->step, row = H ? ty(c) : tx(c);
@@ -114,8 +116,7 @@ void GlobalRouter::setup(const GrtOptions& o) {
 // Wires inside one tile never cross a tile edge, so the routes do not show them. They still fill
 // tracks of the two lowest layers, which matters where many small cells sit together.
 void GlobalRouter::addLocalDemand() {
-  static const float kStub = getenv("STUB") ? atof(getenv("STUB")) : 0.f;
-  if (kStub < 0) return;
+  const float kStub = 0.03f;  // average way from a pin to the wire that leaves the tile, in tiles
   int lh = 0, lv = 0;
   for (int l = opt_.minLevel; l <= opt_.maxLevel; l++) { int& q = horiz_[l] ? lh : lv; if (!q) q = l; }
   auto add = [&](int l, int x, int y, double um) {
@@ -487,15 +488,13 @@ void GlobalRouter::routeNets(const std::vector<int>& nets) {
   std::sort(ord.begin(), ord.end());
   int bad = 0;
   for (auto& o : ord) { patternRoute(o.second); if (!routes_[o.second].ok) bad++; }
-  int it = 0, left = 0;
+  int it = 0;
   for (; it < opt_.iterations; it++) {
     std::vector<std::pair<int64_t, int>> rr;
     for (auto& o : ord) if (routes_[o.second].ok && overfull(o.second)) rr.push_back(o);
-    left = (int)rr.size();
     if (rr.empty()) break;
     for (int l = opt_.minLevel; l <= L_; l++) for (size_t e = 0; e < dem_[l].size(); e++) if (dem_[l][e] > cap_[l][e] + kViaSlack) hist_[l][e] += 0.7f;
     overW_ = std::min(8.0, overW_ * 1.25);
-    if (getenv("GRT_DEBUG")) out("  round %d: %d nets, %d edges, overflow %.1f, %.2fs", it, left, overflowEdges(), totalOverflow(), tm.sec());
     for (auto& o : rr) {
       if (!overfull(o.second)) continue;
       Route old = routes_[o.second];
@@ -512,7 +511,6 @@ void GlobalRouter::routeNets(const std::vector<int>& nets) {
     metric("grt_wirelength_um", db_.toUm(wl));
     metric("grt_overflow", totalOverflow());
   }
-  (void)left;
 }
 
 void GlobalRouter::report() const {
@@ -526,6 +524,30 @@ void GlobalRouter::report() const {
     tc += c; td += d; to += o;
   }
   out("%-15s %12.0f %12.0f %7.1f%% %10.1f", "Total", tc, td, tc > 0 ? 100 * td / tc : 0, to);
+}
+
+// Detailed routing resolves a full tile when the tiles around it have room. What it cannot resolve is
+// a whole neighbourhood in which more than about 60% of the bare tracks are taken.
+void GlobalRouter::routabilityMap(std::vector<float>& r) const {
+  const float kRoutable = 0.6f;
+  const size_t n = (size_t)nx_ * ny_;
+  std::vector<float> d[2], c[2];
+  for (int h = 0; h < 2; h++) { d[h].assign(n, 0); c[h].assign(n, 0); }
+  for (int l = opt_.minLevel; l <= opt_.maxLevel; l++) {
+    int h = horiz_[l];
+    float raw = 1.f / (1.f - share_[l]);
+    for (size_t e = 0; e < n; e++) { d[h][e] += dem_[l][e]; c[h][e] += cap_[l][e] * raw; }
+  }
+  r.assign(n, 0);
+  const int k = 1;
+  for (int y = 0; y < ny_; y++) for (int x = 0; x < nx_; x++) {
+    float D[2] = {0, 0}, C[2] = {0, 0};
+    for (int b = std::max(0, y - k); b <= std::min(ny_ - 1, y + k); b++) for (int a = std::max(0, x - k); a <= std::min(nx_ - 1, x + k); a++)
+      for (int h = 0; h < 2; h++) { D[h] += d[h][id(a, b)]; C[h] += c[h][id(a, b)]; }
+    float all = (D[0] + D[1]) / std::max(1.f, C[0] + C[1]);
+    float one = std::max(D[0] / std::max(1.f, C[0]), D[1] / std::max(1.f, C[1]));  // one direction alone may go higher
+    r[id(x, y)] = std::max(all, 0.85f * one) / kRoutable;
+  }
 }
 
 void GlobalRouter::writeMap(const std::string& file) const {

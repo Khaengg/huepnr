@@ -420,7 +420,6 @@ void registerSdc() {
   // Accepted for compatibility; they do not change anything here.
   for (const char* n : {"set_operating_conditions", "set_wire_load_model", "set_wire_load_mode", "set_wire_load_selection_group", "set_max_area", "set_ideal_network", "set_ideal_latency", "set_ideal_transition", "set_max_dynamic_power", "set_max_leakage_power", "set_fix_hold", "set_sense", "set_clock_sense", "set_clock_gating_check", "set_data_check", "set_hierarchy_separator", "set_max_time_borrow", "set_logic_dc", "set_voltage"}) {
     std::string nm = n;
-    Args dummy;
     addCmd(n, G, "accepted for compatibility, no effect", {"-max", "-min", "-library", "-name", "-from", "-to", "-setup", "-hold", "-object_list", "-analysis_type"}, {"-clock", "-high", "-low", "-positive", "-negative", "-stop_propagation", "-clocks"}, 0, -1, [nm](Args&) {
       static std::set<std::string> told;
       if (told.insert(nm).second) info("SDC", 4, "%s has no effect in this tool", nm.c_str());

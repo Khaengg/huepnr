@@ -326,6 +326,47 @@ class Detail {
   int rightEnd(int s, int k) const { return k + 1 < (int)cellsOf[s].size() ? db.insts[cellsOf[s][k + 1]].x : R.segs[s].x1; }
   int snapX(int s, int x) const { return R.segs[s].x0 + (int)std::floor((double)(x - R.segs[s].x0) / R.sw) * R.sw; }
 
+  // Cell area per bin and its limit. Without limits only the wire length counts.
+  int nbx = 0, nby = 0, bs = 0;
+  std::vector<double> use, lim;
+  int binOf(int i) const {
+    const Inst& I = db.insts[i];
+    int x = (I.x + width(i) / 2 - db.die.lx) / bs, y = (I.y + R.h / 2 - db.die.ly) / bs;
+    return std::max(0, std::min(nby - 1, y)) * nbx + std::max(0, std::min(nbx - 1, x));
+  }
+  void countUse() {
+    std::fill(use.begin(), use.end(), 0);
+    for (size_t i = 0; i < db.insts.size(); i++) if (segOf[i] >= 0) use[binOf((int)i)] += width((int)i);
+  }
+  // A bin may take as many cells as now, and more where the tracks have room: twice the cells need
+  // about twice the tracks.
+  void setLimits(int gx, int gy, const std::vector<float>& ratio) {
+    bs = 6 * R.h;
+    nbx = db.die.w() / bs + 1;
+    nby = db.die.h() / bs + 1;
+    use.assign((size_t)nbx * nby, 0);
+    lim.assign(use.size(), 0);
+    countUse();
+    for (int y = 0; y < nby; y++) for (int x = 0; x < nbx; x++) {
+      Rect b(db.die.lx + x * bs, db.die.ly + y * bs, std::min(db.die.hx, db.die.lx + (x + 1) * bs), std::min(db.die.hy, db.die.ly + (y + 1) * bs));
+      if (b.w() <= 0 || b.h() <= 0) continue;
+      double r = 0;
+      int k = 0;
+      int x0 = (int)((double)(b.lx - db.die.lx) / db.die.w() * gx), x1 = (int)((double)(b.hx - 1 - db.die.lx) / db.die.w() * gx);
+      int y0 = (int)((double)(b.ly - db.die.ly) / db.die.h() * gy), y1 = (int)((double)(b.hy - 1 - db.die.ly) / db.die.h() * gy);
+      for (int v = y0; v <= y1; v++) for (int u = x0; u <= x1; u++) { r += ratio[(size_t)v * gx + u]; k++; }
+      r /= std::max(1, k);
+      double rowLen = (double)b.w() * b.h() / R.h;  // length of row in the bin
+      size_t q = (size_t)y * nbx + x;
+      lim[q] = r < 1 ? std::max(use[q] / std::max(0.2, r), 0.5 * (1 - r) * rowLen) : use[q];
+    }
+  }
+  bool room(int i, int from, int leaves = 0) const {
+    if (lim.empty()) return true;
+    int to = binOf(i);
+    return to == from || width(i) <= leaves || use[to] + width(i) - leaves <= lim[to];
+  }
+
   // Median box of the nets of a cell without the cell itself.
   bool optimalRegion(int i, Rect& r) const {
     static thread_local std::vector<int> xs, ys;
@@ -381,6 +422,7 @@ class Detail {
       int k0 = R.nearest(ty - R.h / 2);
       double base = cost(i), best = -1e-3 * R.h;
       int bestJ = -1, bestS = -1, bestX = 0, bestXj = 0;
+      const int bi = lim.empty() ? 0 : binOf(i);
       int si = segOf[i], ki = idx[i];
       int li = leftEnd(si, ki), ri = rightEnd(si, ki);
       for (int dk = -1; dk <= 1; dk++) {
@@ -399,7 +441,7 @@ class Detail {
               x = std::max(a, snapX(s, x));
               moveTo(i, x, k);
               double d = cost(i) - base;
-              if (d < best) { best = d; bestJ = -1; bestS = s; bestX = x; }
+              if (d < best && room(i, bi)) { best = d; bestJ = -1; bestS = s; bestX = x; }
               restore(i, I);
             }
             if (q < 0) continue;
@@ -415,9 +457,11 @@ class Detail {
             xi = std::max(lj, snapX(s, xi));
             xj = std::max(li, snapX(si, xj));
             double b0 = cost(i, j);
+            int bj = lim.empty() ? 0 : binOf(j);
             moveTo(i, xi, k);
             moveTo(j, xj, R.segs[si].row);
             double d = cost(i, j) - b0;
+            if (d < best && !(room(i, bi, wj) && room(j, bj, wi))) d = 0;
             restore(i, I);
             restore(j, J);
             if (d < best) { best = d; bestJ = j; bestS = s; bestX = xi; bestXj = xj; }
@@ -425,6 +469,7 @@ class Detail {
         }
       }
       if (bestS < 0) continue;
+      if (!lim.empty()) { use[bi] -= wi; if (bestJ >= 0) use[binOf(bestJ)] -= width(bestJ); }
       if (bestJ < 0) {
         cellsOf[si].erase(cellsOf[si].begin() + ki);
         reindex(si);
@@ -444,6 +489,7 @@ class Detail {
         idx[i] = kj; idx[bestJ] = ki;
         swaps++;
       }
+      if (!lim.empty()) { use[binOf(i)] += wi; if (bestJ >= 0) use[binOf(bestJ)] += width(bestJ); }
     }
   }
   void restore(int i, const Inst& I) {
@@ -542,13 +588,20 @@ class Detail {
       std::sort(nets.begin(), nets.end());
       nets.erase(std::unique(nets.begin(), nets.end()), nets.end());
       for (int n : nets) before += netLen(n) * weight(n);
+      if (!lim.empty()) for (int i : v) use[binOf(i)] -= width(i);
       for (size_t c = 0; c < cl.size(); c++) {
         int x = cl[c].x;
         size_t e = c + 1 < cl.size() ? cl[c + 1].first : v.size();
         for (size_t k = cl[c].first; k < e; k++) { moveTo(v[k], x, S.row); x += width(v[k]); }
       }
       for (int n : nets) after += netLen(n) * weight(n);
-      if (after > before) for (size_t k = 0; k < v.size(); k++) moveTo(v[k], old[k], S.row);
+      bool full = false;
+      if (!lim.empty()) for (int i : v) { int b = binOf(i); use[b] += width(i); full |= use[b] > lim[b]; }
+      if (after > before || full) {
+        if (!lim.empty()) for (int i : v) use[binOf(i)] -= width(i);
+        for (size_t k = 0; k < v.size(); k++) moveTo(v[k], old[k], S.row);
+        if (!lim.empty()) for (int i : v) use[binOf(i)] += width(i);
+      }
     }
   }
 
@@ -573,12 +626,16 @@ void improvePlacement(Db& db, const DetailOptions& o) {
   Timer tm;
   int64_t before = db.totalHpwl();
   Detail D(db, o.netWeight);
+  int gx, gy;
+  std::vector<float> ratio;
+  if (o.congestion && o.congestion(gx, gy, ratio)) D.setLimits(gx, gy, ratio);
   int flips = D.mirror();
   for (int p = 0; p < o.passes; p++) {
     int64_t h0 = db.totalHpwl();
     D.globalSwap(false);
     D.globalSwap(true);
     D.reorder();
+    if (!D.lim.empty()) D.countUse();
     D.shift();
     flips += D.mirror();
     int64_t h1 = db.totalHpwl();

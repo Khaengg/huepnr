@@ -17,7 +17,7 @@ namespace hue {
 struct DrtOptions {
   int minLevel = 0, maxLevel = 0;        // signal nets, 0 = automatic
   int clkMinLevel = 0, clkMaxLevel = 0;
-  int iterations = 40;
+  int iterations = 64;
   bool verbose = true;
   std::vector<int> nets;                 // route only these nets and keep the other routes
 };

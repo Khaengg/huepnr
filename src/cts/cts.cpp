@@ -444,7 +444,6 @@ void ClockTree::buildNet(int net, const CtsOptions& o) {
     double lo, hi, cap;
     evaluate(net, top, lo, hi, cap);
     double cost = hi + 2 * (hi - lo) + 0.25 * stageRef_ * cap / std::max(1e-9, sinkCap);
-    if (getenv("CTS_DEBUG")) out("   slew %.3f: levels %d nodes %zu latency %.4f..%.4f cap %.4f cost %.4f", slew_, lv, nodes_.size() - sinks.size(), lo, hi, cap, cost);
     if (cost < bestCost) { bestCost = cost; bestNodes = nodes_; bestTop = top; bestLevels = lv; keepLo = lo; keepHi = hi; }
   }
   nodes_ = bestNodes;
@@ -580,7 +579,6 @@ double ClockTree::tune(const CtsOptions& o) {
       Buf now;
       now.lc = c0;
       d0 = now.delay(sta_, ld, sl);
-      if (getenv("CTS_DEBUG") && pass == 0) out("   leaf %s %s load %.4f slew %.4f sinks %zu: %.4f..%.4f off %.4f", db_.insts[b].name.c_str(), c0->name.c_str(), ld, sl, kv.second.size(), lo, hi, off);
       int pick = -1;
       double err = std::fabs(off) - 0.02 * stage_;
       for (auto& x : bufs_) {

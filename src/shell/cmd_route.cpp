@@ -38,7 +38,7 @@ bool congestionEstimate(int& nx, int& ny, std::vector<float>& ratio) {
   g->routeAll();
   nx = g->nx();
   ny = g->ny();
-  g->congestionMap(ratio);
+  g->routabilityMap(ratio);
   return true;
 }
 
@@ -154,7 +154,7 @@ void registerRoute() {
          {"-quiet", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
     DrtOptions o = drtOptions();
     if (a.has("-nets")) { o.nets = resolveNets(a.str("-nets")); if (o.nets.empty()) throw Error("-nets matches no net"); }
-    o.iterations = std::max(1, std::min(100, a.integer("-iterations", a.integer("-droute_end_iter", 40))));
+    o.iterations = std::max(1, std::min(100, a.integer("-iterations", a.integer("-droute_end_iter", 64))));
     o.verbose = !a.flag("-quiet");
     DrtResult r = detailedRoute(db(), o);
     if (a.has("-output_drc")) writeDrcReport(db(), checkRoutes(db()), a.str("-output_drc"));

@@ -52,6 +52,7 @@ class GlobalRouter {
   void report() const;
   // Worst demand/capacity ratio of the edges next to each tile, over the layers.
   void congestionMap(std::vector<float>& ratio) const;
+  void routabilityMap(std::vector<float>& ratio) const;  // above 1 where detailed routing gets stuck
   void writeMap(const std::string& file) const;  // demand and capacity of every tile and layer
   // Per-net RC tree from pin locations with the layers and the detour of the global route.
   bool buildRc(int net, RcTree& t) const;
@@ -63,9 +64,10 @@ class GlobalRouter {
   GrtOptions opt_;
   Point org_;
   int tile_ = 0, nx_ = 0, ny_ = 0, L_ = 0;
-  float softW_ = getenv("SOFT") ? (float)atof(getenv("SOFT")) : 1.f;
+  static constexpr float softW_ = 2.f;   // price of filling a tile, before it is overfull
   std::vector<std::vector<float>> cap_, dem_, hist_;  // [level][y * nx + x]: edge towards +x or +y
   std::vector<char> horiz_;
+  std::vector<float> share_;             // part of the tracks kept free per level
   std::vector<Route> routes_;
   std::vector<int> levelLo_;             // unused levels are skipped
   float viaCost_ = 0;

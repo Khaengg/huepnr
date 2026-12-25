@@ -315,9 +315,10 @@ static void registerPlace() {
   });
   addCmd("legalize_placement", G, "move cells to legal sites with little displacement", {}, {}, 0, 0, [](Args&) { legalize(db()); changedPlacement(); });
   addCmd("detailed_placement", G, "legalize the placement", {"-max_displacement"}, {"-disallow_one_site_gaps"}, 0, 0, [](Args&) { legalize(db()); changedPlacement(); });
-  addCmd("improve_placement", G, "shorten wires by swapping, moving and reordering cells", {"-passes"}, {}, 0, 0, [](Args& a) {
+  addCmd("improve_placement", G, "shorten wires by swapping, moving and reordering cells; -routability_driven keeps cells out of crowded areas", {"-passes"}, {"-routability_driven"}, 0, 0, [](Args& a) {
     DetailOptions o;
     o.passes = a.integer("-passes", 3);
+    if (a.has("-routability_driven")) o.congestion = congestionEstimate;
     improvePlacement(db(), o);
     changedPlacement();
   });
