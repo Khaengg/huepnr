@@ -280,16 +280,15 @@ int Resizer::sizeSweep(const RszOptions& o) {
             const LibPort& B = c->ports[q];
             if (A.dir == PinDir::OUTPUT) {
               double ld = std::max(load[n][0], load[n][1]);
-              if (B.maxCap > 0 && ld > B.maxCap) { bad = true; J += 1e3 * area(m0) * (ld / B.maxCap - 1 + 0.01); }
+              if (B.maxCap > 0 && ld > capKeep_ * B.maxCap) { bad = true; J += 1e3 * area(m0) * (ld / (capKeep_ * B.maxCap) - 1 + 0.01); }
             } else if (A.dir == PinDir::INPUT) {
               int d = db_.netDriver(n);
               if (d < 0) continue;
               double more = 0;
               for (int rf = 0; rf < 2; rf++) { J += capPrice[d][rf] * B.cap[rf]; more = std::max(more, B.cap[rf] - A.cap[rf]); }
-              if (more > 0 && std::max(load[n][0], load[n][1]) + more > sta_.capLimit(d)) { bad = true; J += 1e3 * area(m0); }
+              if (more > 0 && std::max(load[n][0], load[n][1]) + more > capKeep_ * sta_.capLimit(d)) { bad = true; J += 1e3 * area(m0); }
             }
           }
-          double lim = kUnset;
           for (auto& l : L) {
             int ai = am ? (*am)[l.arc] : l.arc;
             if (ai < 0) { bad = true; return 1e30; }
@@ -298,7 +297,6 @@ int Resizer::sizeSweep(const RszOptions& o) {
             double ld = n >= 0 ? load[n][l.ro] : 0, s = C.slew[q][MAX][l.ri];
             double so = a.slew[l.ro].empty() ? 0 : a.slew[l.ro].eval(s, ld);
             J += l.v * (a.delay[l.ro].eval(s, ld) + slewGain_ * so);
-            (void)lim;
           }
           return J;
         };
@@ -309,7 +307,7 @@ int Resizer::sizeSweep(const RszOptions& o) {
             if (c0->ports[p].dir != PinDir::OUTPUT) continue;
             int x = sta_.pinOfPort(i, (int)p), n = x >= 0 ? db_.pins[x].net : -1;
             if (n < 0) continue;
-            double lim = sta_.slewLimit(x) * 0.95;
+            double lim = sta_.slewLimit(x) * 0.95 * slewKeep_;
             if (lim > kUnset / 2) continue;
             int q = c->findPort(c0->ports[p].name);
             double in = 0;

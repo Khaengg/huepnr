@@ -55,13 +55,25 @@ void registerIo() {
   };
   addCmd("write_gds", G, "write the layout as GDSII; -merge lists the GDS files of the libraries", {"-layer_map", "-merge"}, {}, 1, 1, gds);
   addCmd("write_verilog", G, "write the netlist", {"-remove_cells"}, {"-include_pwr_gnd"}, 1, 1, [](Args& a) { writeVerilog(db(), a.pos[0], a.flag("-include_pwr_gnd"), a.list("-remove_cells")); });
+  addCmd("write_cdl", G, "write a SPICE netlist for LVS; -masters lists the CDL files of the libraries", {"-masters"}, {"-include_fillers"}, 1, 1, [](Args& a) { writeCdl(db(), a.pos[0], a.list("-masters"), a.flag("-include_fillers")); });
   addCmd("write_guides", G, "write the global routing guides", {}, {}, 1, 1, [](Args& a) { writeGuides(db(), a.pos[0]); });
   addCmd("read_guides", G, "read routing guides", {}, {}, 1, 1, [](Args& a) { readGuides(db(), a.pos[0]); });
 
-  addCmd("report_design_area", "design", "cell area and utilisation", {}, {}, 0, 0, [](Args&) {
+  auto area = [](const Rect& r) {
+    std::vector<std::string> v;
+    for (int x : {r.lx, r.ly, r.hx, r.hy}) v.push_back(strf("%g", (double)x / db().tech.dbu));
+    return v;
+  };
+  addCmd("core_area", "design", "corners of the core in um", {}, {}, 0, 0, [area](Args& a) { a.retList(area(db().core)); });
+  addCmd("die_area", "design", "corners of the die in um", {}, {}, 0, 0, [area](Args& a) { a.retList(area(db().die)); });
+  auto cells = [] {
     double ar = 0;
     for (auto& i : db().insts) if (!i.dead && !db().mac(i).isFiller()) ar += (double)db().mac(i).w * db().mac(i).h;
-    double c = db().coreArea();
+    return ar;
+  };
+  addCmd("design_area", "design", "area of all cells but the fillers in um2", {}, {}, 0, 0, [cells](Args& a) { a.ret(db().toUm2(cells())); });
+  addCmd("report_design_area", "design", "cell area and utilisation", {}, {}, 0, 0, [cells](Args&) {
+    double ar = cells(), c = db().coreArea();
     out("Design area %.0f u^2 %.1f%% utilization.", db().toUm2(ar), c > 0 ? 100 * ar / c : 0);
     metric("cell_area_um2", db().toUm2(ar));
     if (c > 0) metric("utilization", ar / c);

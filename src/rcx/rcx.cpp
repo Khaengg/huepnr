@@ -184,6 +184,25 @@ void Extractor::extractNet(int net, RcTree& t, double& coupling, Stats& st) cons
   auto point = [&](int layer, Point p) { onRow[{layer, p.y}].push_back(p.x); onCol[{layer, p.x}].push_back(p.y); };
   for (auto& w : N.wires) { point(w.layer, w.a); point(w.layer, w.b); }
   for (auto& v : N.vias) { const ViaDef& d = T.vias[v.via]; point(d.bot, v.p); point(d.top, v.p); }
+  // Wires that run over the metal of a pin are cut there, too.
+  struct Contact { int pin, layer; Point p; };
+  std::vector<Contact> contacts;
+  std::vector<LShape> shapes;
+  for (size_t i = 0; i < np; i++) {
+    shapes.clear();
+    db_.pinShapes(N.pins[i], shapes);
+    for (auto& s : shapes)
+      for (auto& w : N.wires) {
+        if (w.layer != s.layer || w.a == w.b) continue;
+        const int lx = std::min(w.a.x, w.b.x), hx = std::max(w.a.x, w.b.x), ly = std::min(w.a.y, w.b.y), hy = std::max(w.a.y, w.b.y);
+        if (!Rect(lx, ly, hx, hy).bloat(w.width / 2).touches(s.r)) continue;
+        Point c = s.r.center();
+        c.x = std::min(std::max(c.x, lx), hx);
+        c.y = std::min(std::max(c.y, ly), hy);
+        point(w.layer, c);
+        contacts.push_back({(int)i, w.layer, c});
+      }
+  }
   for (auto* m : {&onRow, &onCol}) for (auto& kv : *m) { std::sort(kv.second.begin(), kv.second.end()); kv.second.erase(std::unique(kv.second.begin(), kv.second.end()), kv.second.end()); }
   for (auto& w : N.wires) {
     if (w.a == w.b) { node(w.layer, w.a); continue; }
@@ -227,7 +246,7 @@ void Extractor::extractNet(int net, RcTree& t, double& coupling, Stats& st) cons
   std::map<int, std::vector<int>> byLayer;
   for (int i = 0; i < wires; i++) byLayer[nodes[i].layer].push_back(i);
   int root = -1;
-  std::vector<LShape> shapes;
+  size_t ct = 0;
   for (size_t i = 0; i < np; i++) {
     int p = N.pins[i];
     pinNode[i] = (int)nodes.size();
@@ -235,6 +254,10 @@ void Extractor::extractNet(int net, RcTree& t, double& coupling, Stats& st) cons
     adj.emplace_back();
     if (db_.isDriver(p) && root < 0) root = pinNode[i];
     bool any = false;
+    for (; ct < contacts.size() && contacts[ct].pin == (int)i; ct++) {
+      auto it = id.find({contacts[ct].layer, {contacts[ct].p.x, contacts[ct].p.y}});
+      if (it != id.end()) { link(pinNode[i], it->second, 0); any = true; }
+    }
     shapes.clear();
     db_.pinShapes(p, shapes);
     for (auto& s : shapes) {

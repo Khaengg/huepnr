@@ -28,7 +28,9 @@ const std::vector<int>& Resizer::sizes(int macro) {
   return it == eq_.end() ? none_ : it->second;
 }
 
-void Resizer::prepare() {
+void Resizer::prepare(const RszOptions& o) {
+  slewKeep_ = 1 - o.slewMargin / 100;
+  capKeep_ = 1 - o.capMargin / 100;
   if (!sta_.hasLib()) fail("RSZ", 1, "read a Liberty library first");
   if (!db_.linked) fail("RSZ", 2, "no design is loaded");
   sta_.update();
@@ -199,7 +201,7 @@ void Resizer::undo(size_t mark) {
 
 int Resizer::repairDesign(const RszOptions& o) {
   Timer tm;
-  prepare();
+  prepare(o);
   if (!db_.hasPlacement()) fail("RSZ", 4, "repair_design needs placed cells");
   const double sm = 1 - o.slewMargin / 100, cm = 1 - o.capMargin / 100;
   int changed = 0, left = 0, first = -1;

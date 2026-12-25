@@ -87,7 +87,7 @@ Resizer::Move Resizer::bestSize(int i, double margin) {
     if (m == I.macro) continue;
     const LibCell* c = sta_.cellOfMacro(m);
     int op = c->findPort(cur->ports[o].name);
-    if (op < 0 || (c->ports[op].maxCap > 0 && load > c->ports[op].maxCap)) continue;
+    if (op < 0 || (c->ports[op].maxCap > 0 && load > capKeep_ * c->ports[op].maxCap)) continue;
     double after = kUnset;
     for (size_t k = 0; k < in.size(); k++) {
       const LibPort &a = cur->ports[in[k].port], &b = c->ports[c->findPort(a.name)];
@@ -283,7 +283,7 @@ int Resizer::fixPath(int end, const RszOptions& o) {
 
 int Resizer::repairSetup(const RszOptions& o) {
   Timer tm;
-  prepare();
+  prepare(o);
   sta_.updateRequired();
   double w0 = sta_.worstSlack(MAX), t0 = sta_.tns(MAX);
   int v0 = sta_.violations(MAX);
@@ -334,7 +334,7 @@ int Resizer::repairSetup(const RszOptions& o) {
 
 int Resizer::repairHold(const RszOptions& o) {
   Timer tm;
-  prepare();
+  prepare(o);
   sta_.updateRequired();
   double w0 = sta_.worstSlack(MIN), t0 = sta_.tns(MIN);
   int v0 = (int)sta_.violatingEndpoints(MIN, o.holdMargin).size();
@@ -423,7 +423,7 @@ int Resizer::repairHold(const RszOptions& o) {
 
 double Resizer::recoverArea(const RszOptions& o) {
   Timer tm;
-  prepare();
+  prepare(o);
   double a0 = usedArea_, w0 = sta_.worstSlack(MAX), t0 = sta_.tns(MAX);
   int total = 0;
   for (int pass = 0; pass < 6; pass++) {
@@ -453,7 +453,7 @@ double Resizer::recoverArea(const RszOptions& o) {
           inc = std::max(0.0, d1 - d0 + slewGain_ * (s1 - s0));
           double sl = sta_.pinSlack(x, MAX) - o.setupMargin;
           if (sl > kUnset / 4) sl = 0.5 * kUnset;
-          if ((t->ports[q].maxCap > 0 && load > 0.85 * t->ports[q].maxCap) || s1 > std::min(0.8 * sta_.slewLimit(x), std::max(s0, 6 * slewTyp_)) || inc > 0.3 * sl) ok = false;
+          if ((t->ports[q].maxCap > 0 && load > 0.85 * capKeep_ * t->ports[q].maxCap) || s1 > std::min(0.8 * slewKeep_ * sta_.slewLimit(x), std::max(s0, 6 * slewTyp_)) || inc > 0.3 * sl) ok = false;
         }
         if (ok) { bestA = area(m); mv[i].inst = i; mv[i].macro = m; mv[i].gain = cur - bestA; }
       }

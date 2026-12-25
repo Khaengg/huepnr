@@ -52,13 +52,14 @@ class Resizer {
     std::vector<double> load, delay, slew;
     void eval(double c, double& d, double& s) const;
   };
-  void prepare();
+  void prepare(const RszOptions& o);
   const std::vector<int>& sizes(int macro);  // interchangeable masters, weakest first
   bool usable(const LibCell* lc, int macro) const;
   std::vector<Buf> bufs_;                     // for signal nets, smallest first
   std::vector<Buf> holdBufs_;
   std::unordered_map<std::string, std::vector<int>> eq_;
   std::vector<int> none_;
+  double slewKeep_ = 1, capKeep_ = 1;  // share of the slew and load limits that may be used
   double slewTyp_ = 0;     // typical input slew
   double slewGain_ = 0.1;  // delay added downstream per output slew
   double step_ = 0;        // dbu between places for repeaters

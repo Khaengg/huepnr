@@ -214,6 +214,7 @@ struct Net {
   bool routed = false;
   // Global routing.
   std::vector<Guide> guides;
+  bool guidesPartial = false;  // the guides cover new pins only, the rest follows the old routes
   // Power routing.
   std::vector<SWire> swires;
   std::vector<SVia> svias;

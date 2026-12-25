@@ -18,6 +18,9 @@ void linkDesign(Db& db, const std::string& top);
 void clearVerilog();
 void writeVerilog(const Db& db, const std::string& file, bool powerPins, const std::vector<std::string>& dropCells);
 
+// masters: CDL files of the library cells, they give the pin order.
+void writeCdl(const Db& db, const std::string& file, const std::vector<std::string>& masters, bool fillers);
+
 struct GdsOptions {
   std::vector<std::string> cellFiles;  // library GDS files merged into the output
   std::string mapFile;                 // "layer purposes gdsLayer gdsType" lines

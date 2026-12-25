@@ -1181,8 +1181,9 @@ DrtResult DRouter::run() {
     if (L.isRouting() && L.level >= lo_) for (auto& q : fixed_.s[li]) stamp(L.level, q.r, true, 1);
     if (L.isCut()) for (auto& q : fixed_.s[li]) stampCut(L.level, q.r, true, 1);
   }
-  if (!opt_.nets.empty()) for (size_t n = 0; n < nn; n++) if (!db_.nets[n].dead) stampNet((int)n, 1);
   makeAccess();
+  const bool eco = !opt_.nets.empty();
+  if (eco) for (size_t n = 0; n < nn; n++) if (!db_.nets[n].dead) stampNet((int)n, 1);
   resv_ = kReserve * viaCost_;
   for (int n : list) reserve(n, 1);
   if (opt_.verbose) info("DRT", 7, "routing %d nets with %d threads", (int)list.size(), threadCount());
@@ -1197,7 +1198,7 @@ DrtResult DRouter::run() {
   std::vector<char> isSaved(nn, 0);
   std::vector<DrcViolation> bestVio;
   for (int it = 0; it < std::max(1, opt_.iterations); it++) {
-    conf_ = it == 0 ? kConfFirst : kConfRepair;
+    conf_ = it == 0 && !eco ? kConfFirst : kConfRepair;
     hist_ = it == 0 ? 0.f : kHistory;
     Timer t1;
     for (int n : cur) if (it > 0 && !isSaved[n]) { const Net& N = db_.nets[n]; isSaved[n] = 1; saved.push_back({n, N.wires, N.vias, N.patches, N.routed}); }
@@ -1261,9 +1262,43 @@ DrtResult DRouter::run() {
 
 }  // namespace
 
+// A net that came with routes but without a global route may move around in the area of its old wires.
+static void guidesFromRoutes(Db& db, int net) {
+  Net& N = db.nets[net];
+  if (!N.guides.empty() && !N.guidesPartial) return;
+  const int e = db.rowHeight();
+  for (auto& w : N.wires) N.guides.push_back({w.layer, w.rect().bloat(e)});
+  for (auto& v : N.vias) {
+    const ViaDef& d = db.tech.vias[v.via];
+    for (int l : {d.bot, d.top}) N.guides.push_back({l, Rect(v.p.x, v.p.y, v.p.x, v.p.y).bloat(e)});
+  }
+  N.guidesPartial = false;
+}
+
 DrtResult detailedRoute(Db& db, const DrtOptions& o) {
-  DRouter r(db, o);
-  DrtResult res = r.run();
+  Timer tm;
+  DrtResult res;
+  if (o.nets.empty()) {
+    DRouter r(db, o);
+    res = r.run();
+  } else {
+    // The other routes stay where they are; those that block the way join in the next round.
+    DrtOptions q = o;
+    std::set<int> have(o.nets.begin(), o.nets.end());
+    q.verbose = false;
+    q.iterations = std::min(o.iterations, 8);
+    for (int round = 0; round < 6; round++) {
+      for (int n : q.nets) guidesFromRoutes(db, n);
+      { DRouter r(db, q); res = r.run(); }
+      if (o.verbose) out("  round %d: %d nets, %d violations, %d open", round, (int)q.nets.size(), res.violations, res.open);
+      if (!res.violations) break;
+      size_t before = have.size();
+      for (auto& v : checkRoutes(db)) for (int n : {v.a, v.b}) if (n >= 0 && !isPG(db.nets[n].use)) have.insert(n);
+      if (have.size() == before) { if (q.iterations == o.iterations) break; q.iterations = o.iterations; }
+      q.nets.assign(have.begin(), have.end());
+    }
+    res.seconds = tm.sec();
+  }
   info("DRT", 10, "detailed route: %d violations, %d open nets, wire length %.1f um, %lld vias, %.1fs", res.violations, res.open, res.wireUm, (long long)res.vias, res.seconds);
   metric("drt_violations", res.violations);
   metric("drt_open_nets", res.open);

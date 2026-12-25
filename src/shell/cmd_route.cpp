@@ -1,4 +1,5 @@
 // Routing commands.
+#include "drt/antenna.h"
 #include "drt/drt.h"
 #include "grt/grt.h"
 #include "io/io.h"
@@ -6,6 +7,7 @@
 #include "util/log.h"
 
 #include <map>
+#include <set>
 
 namespace hue {
 
@@ -77,8 +79,49 @@ static void registerExtraction() {
   });
 }
 
+static DrtOptions drtOptions() {
+  DrtOptions o;
+  const GrtOptions& g = app().grt.ready() ? app().grt.options() : grtOptions();
+  o.minLevel = g.minLevel; o.maxLevel = g.maxLevel; o.clkMinLevel = g.clkMinLevel; o.clkMaxLevel = g.clkMaxLevel;
+  return o;
+}
+
+static void registerAntenna() {
+  const char* G = "routing";
+  addCmd("check_antennas", G, "compare the metal on every gate with the antenna rules of the LEF", {"-report_file"}, {"-report_violating_nets"}, 0, 0, [](Args& a) {
+    auto v = checkAntennas(db());
+    if (a.has("-report_file")) writeAntennaReport(db(), v, a.str("-report_file"));
+    std::set<int> nets;
+    std::map<std::string, int> layers;
+    for (auto& x : v) { nets.insert(x.net); layers[db().tech.layers[x.layer].name]++; }
+    for (auto& x : layers) out("  %-10s %6d", x.first.c_str(), x.second);
+    if (a.flag("-report_violating_nets")) for (int n : nets) out("  %s", db().nets[n].name.c_str());
+    info("ANT", 2, "%d antenna violations on %d nets", (int)v.size(), (int)nets.size());
+    a.ret(strf("%d", (int)v.size()));
+  });
+  addCmd("repair_antennas", G, "put diodes next to gates with too much metal and reroute their nets", {"-iterations"}, {}, 1, 1, [](Args& a) {
+    AntennaOptions o;
+    std::string cell = a.pos[0], pin;
+    size_t k = cell.find('/');
+    if (k != std::string::npos) { pin = cell.substr(k + 1); cell.resize(k); }
+    o.diode = db().findMacro(cell);
+    if (o.diode < 0) throw Error("no cell named " + cell);
+    const Macro& m = db().macros[o.diode];
+    for (size_t t = 0; t < m.terms.size() && o.term < 0; t++) if (!isPG(m.terms[t].use) && (pin.empty() || m.terms[t].name == pin)) o.term = (int)t;
+    if (o.term < 0) throw Error("no signal pin " + pin + " on " + cell);
+    if (m.terms[o.term].antDiff <= 0) warn("ANT", 6, "%s has no ANTENNADIFFAREA, it will not help", cell.c_str());
+    if (!db().hasRoutes()) throw Error("run detailed_route first");
+    o.iterations = std::max(1, a.integer("-iterations", 5));
+    o.route = drtOptions();
+    a.ret(strf("%d", repairAntennas(db(), o)));
+    sta().par.invalidateAll();
+    sta().invalidate();
+  });
+}
+
 void registerRoute() {
   registerExtraction();
+  registerAntenna();
   const char* G = "routing";
   addCmd("set_routing_layers", G, "layers for signal and clock nets", {"-signal", "-clock"}, {}, 0, 0, [](Args& a) {
     GrtOptions& o = grtOptions();
@@ -107,11 +150,10 @@ void registerRoute() {
     useGlobalParasitics();
   });
   addCmd("detailed_route", G, "route the nets on tracks without rule violations",
-         {"-output_drc", "-output_maze", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step", "-or_seed", "-or_k", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer", "-via_in_pin_top_layer", "-repair_pdn_vias", "-min_access_points"},
+         {"-output_drc", "-output_maze", "-droute_end_iter", "-iterations", "-verbose", "-drc_report_iter_step", "-or_seed", "-or_k", "-bottom_routing_layer", "-top_routing_layer", "-via_in_pin_bottom_layer", "-via_in_pin_top_layer", "-repair_pdn_vias", "-min_access_points", "-nets"},
          {"-quiet", "-no_pin_access", "-save_guide_updates", "-clean_patches"}, 0, 0, [](Args& a) {
-    DrtOptions o;
-    const GrtOptions& g = app().grt.ready() ? app().grt.options() : grtOptions();
-    o.minLevel = g.minLevel; o.maxLevel = g.maxLevel; o.clkMinLevel = g.clkMinLevel; o.clkMaxLevel = g.clkMaxLevel;
+    DrtOptions o = drtOptions();
+    if (a.has("-nets")) { o.nets = resolveNets(a.str("-nets")); if (o.nets.empty()) throw Error("-nets matches no net"); }
     o.iterations = std::max(1, std::min(100, a.integer("-iterations", a.integer("-droute_end_iter", 40))));
     o.verbose = !a.flag("-quiet");
     DrtResult r = detailedRoute(db(), o);
