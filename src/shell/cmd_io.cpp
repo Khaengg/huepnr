@@ -47,6 +47,13 @@ void registerIo() {
     sta().invalidate();
   });
   addCmd("write_def", G, "write the design as DEF 5.8", {}, {}, 1, 1, [](Args& a) { writeDef(db(), a.pos[0]); });
+  auto gds = [](Args& a) {
+    GdsOptions o;
+    o.mapFile = a.str("-layer_map");
+    o.cellFiles = a.list("-merge");
+    writeGds(db(), a.pos[0], o);
+  };
+  addCmd("write_gds", G, "write the layout as GDSII; -merge lists the GDS files of the libraries", {"-layer_map", "-merge"}, {}, 1, 1, gds);
   addCmd("write_verilog", G, "write the netlist", {"-remove_cells"}, {"-include_pwr_gnd"}, 1, 1, [](Args& a) { writeVerilog(db(), a.pos[0], a.flag("-include_pwr_gnd"), a.list("-remove_cells")); });
   addCmd("write_guides", G, "write the global routing guides", {}, {}, 1, 1, [](Args& a) { writeGuides(db(), a.pos[0]); });
   addCmd("read_guides", G, "read routing guides", {}, {}, 1, 1, [](Args& a) { readGuides(db(), a.pos[0]); });

@@ -20,7 +20,7 @@ void writeVerilog(const Db& db, const std::string& file, bool powerPins, const s
 
 struct GdsOptions {
   std::vector<std::string> cellFiles;  // library GDS files merged into the output
-  std::string mapFile;                 // "layer gdsLayer gdsType" lines
+  std::string mapFile;                 // "layer purposes gdsLayer gdsType" lines
 };
 void writeGds(const Db& db, const std::string& file, const GdsOptions& opt);
 

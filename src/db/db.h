@@ -112,6 +112,7 @@ struct MTerm {
 struct Macro {
   std::string name, cls = "CORE", sub;
   int w = 0, h = 0;
+  Point origin;  // LEF ORIGIN: where the layout's own (0,0) lies inside the box
   int site = -1;
   bool symX = false, symY = false, symR90 = false;
   std::vector<MTerm> terms;

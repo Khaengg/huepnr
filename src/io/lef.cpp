@@ -413,7 +413,7 @@ class LefReader {
         m.cls = lx_.str();
         if (lx_.peek() != ";") m.sub = lx_.str();
         lx_.skipStmt();
-      } else if (k == "ORIGIN") { ox = d(lx_.num()); oy = d(lx_.num()); lx_.skipStmt(); }
+      } else if (k == "ORIGIN") { ox = d(lx_.num()); oy = d(lx_.num()); m.origin = Point(ox, oy); lx_.skipStmt(); }
       else if (k == "SIZE") {
         m.w = d(lx_.num());
         lx_.expect("BY");

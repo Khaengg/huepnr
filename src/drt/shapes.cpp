@@ -91,7 +91,7 @@ void collectRoutes(const Db& db, LayerShapes& out) {
 }
 
 const char* drcKindName(DrcViolation::Kind k) {
-  static const char* n[] = {"short", "spacing", "notch", "cut spacing", "minimum area", "outside the die"};
+  static const char* n[] = {"short", "spacing", "notch", "cut spacing", "minimum area", "outside the die", "minimum width", "enclosed area"};
   return n[k];
 }
 
@@ -120,6 +120,74 @@ static Rect gapBox(const Rect& a, const Rect& b) {
   if (a.hx <= b.lx) { g.lx = a.hx; g.hx = b.lx; } else if (b.hx <= a.lx) { g.lx = b.hx; g.hx = a.lx; } else { g.lx = std::max(a.lx, b.lx); g.hx = std::min(a.hx, b.hx); }
   if (a.hy <= b.ly) { g.ly = a.hy; g.hy = b.ly; } else if (b.hy <= a.ly) { g.ly = b.hy; g.hy = a.ly; } else { g.ly = std::max(a.ly, b.ly); g.hy = std::min(a.hy, b.hy); }
   return g;
+}
+
+void findNecks(const std::vector<Rect>& v, int mw, std::vector<std::pair<int, int>>& out) {
+  std::vector<int> o(v.size());
+  for (size_t i = 0; i < o.size(); i++) o[i] = (int)i;
+  std::sort(o.begin(), o.end(), [&](int a, int b) { return v[a].lx < v[b].lx; });
+  auto open = [&](const Rect& q) { for (auto& r : v) if (r.overlaps(q)) return false; return true; };
+  for (size_t i = 0; i < o.size(); i++)
+    for (size_t j = i + 1; j < o.size() && v[o[j]].lx <= v[o[i]].hx; j++) {
+      const Rect &a = v[o[i]], &b = v[o[j]];
+      // Only shapes that meet corner to corner form a neck: b starts and ends further right.
+      if (!a.touches(b) || !(a.lx < b.lx && a.hx < b.hx)) continue;
+      bool up = a.ly < b.ly && a.hy < b.hy, dn = b.ly < a.ly && b.hy < a.hy;
+      if (!up && !dn) continue;
+      Rect m = a.intersect(b);
+      if ((double)m.w() * m.w() + (double)m.h() * m.h() >= (double)mw * mw) continue;
+      // The two inner corners must not be covered by a third shape.
+      Rect p = up ? Rect(m.lx - 1, m.hy, m.lx, m.hy + 1) : Rect(m.lx - 1, m.ly - 1, m.lx, m.ly);
+      Rect q = up ? Rect(m.hx, m.ly - 1, m.hx + 1, m.ly) : Rect(m.hx, m.hy, m.hx + 1, m.hy + 1);
+      if (open(p) && open(q)) out.emplace_back(o[i], o[j]);
+    }
+}
+
+void findHoles(const std::vector<Rect>& v, int64_t minArea, std::vector<std::vector<Rect>>& out) {
+  if (v.size() < 4) return;
+  std::vector<int> ys;
+  for (auto& r : v) { ys.push_back(r.ly); ys.push_back(r.hy); }
+  std::sort(ys.begin(), ys.end());
+  ys.erase(std::unique(ys.begin(), ys.end()), ys.end());
+  // Free intervals between metal, slab by slab. Number 0 stands for the outside.
+  std::vector<Rect> f = {Rect()};
+  std::vector<int> uf = {0};
+  auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
+  std::vector<const Rect*> o;
+  for (auto& r : v) o.push_back(&r);
+  std::sort(o.begin(), o.end(), [](const Rect* a, const Rect* b) { return a->lx < b->lx; });
+  size_t p0 = 1, p1 = 1;  // intervals of the slab below
+  int lo = 0, hi = -1;    // extent of its metal, empty at the start
+  for (size_t i = 0; i + 1 < ys.size(); i++) {
+    size_t c0 = f.size();
+    int a = INT32_MAX, x = INT32_MIN;
+    for (auto* r : o) {
+      if (r->ly > ys[i] || r->hy < ys[i + 1]) continue;
+      if (a == INT32_MAX) a = r->lx;
+      else if (r->lx > x) { f.push_back(Rect(x, ys[i], r->lx, ys[i + 1])); uf.push_back((int)uf.size()); }
+      x = std::max(x, r->hx);
+    }
+    size_t c1 = f.size();
+    for (size_t k = c0; k < c1; k++) {
+      if (lo > hi || f[k].lx < lo || f[k].hx > hi) uf[find((int)k)] = find(0);
+      for (size_t m = p0; m < p1; m++) if (f[m].lx < f[k].hx && f[k].lx < f[m].hx) uf[find((int)k)] = find((int)m);
+    }
+    for (size_t m = p0; m < p1; m++) if (a == INT32_MAX || f[m].lx < a || f[m].hx > x) uf[find((int)m)] = find(0);
+    p0 = c0; p1 = c1;
+    if (a == INT32_MAX) { lo = 0; hi = -1; } else { lo = a; hi = x; }
+  }
+  for (size_t m = p0; m < p1; m++) uf[find((int)m)] = find(0);
+  std::vector<std::pair<int, int>> g;
+  for (size_t k = 1; k < f.size(); k++) if (find((int)k) != find(0)) g.emplace_back(find((int)k), (int)k);
+  std::sort(g.begin(), g.end());
+  for (size_t i = 0; i < g.size();) {
+    std::vector<Rect> h;
+    int64_t ar = 0;
+    size_t j = i;
+    for (; j < g.size() && g[j].first == g[i].first; j++) { h.push_back(f[g[j].second]); ar += h.back().area(); }
+    if (ar < minArea) out.push_back(std::move(h));
+    i = j;
+  }
 }
 
 void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vector<DrcViolation>& out, const std::vector<char>* sel) {
@@ -197,11 +265,10 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
       F.idx[li].query(q, [&](int k) { pair(F.s[li][k], true); });
     }, 256);
   }
-  // Minimum area of connected pieces of metal.
+  // Minimum area, width and enclosed area of the metal of each net.
   std::vector<int> layers;
-  for (int l = 1; l <= T.numRouting(); l++) if (T.rl(l).minArea > 0) layers.push_back(T.routing[l]);
-  if (!layers.empty())
-    parallelDynamic((int)db.nets.size(), [&](int n, int th) {
+  for (int l = 1; l <= T.numRouting(); l++) layers.push_back(T.routing[l]);
+  parallelDynamic((int)db.nets.size(), [&](int n, int th) {
       const Net& N = db.nets[n];
       if (N.dead || (sel && !(*sel)[n]) || (N.vias.empty() && N.wires.empty())) return;
       std::vector<std::vector<DShape>> pl(T.layers.size());
@@ -210,7 +277,7 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
         auto& v = pl[l];
         if (v.empty()) continue;
         size_t own = v.size();
-        for (size_t i = 0; i < own; i++) F.idx[l].query(v[i].r, [&](int k) { const DShape& q = F.s[l][k]; if (q.net == n) v.push_back(q); });
+        for (size_t i = 0; i < own; i++) { const Rect r = v[i].r; F.idx[l].query(r, [&](int k) { const DShape& q = F.s[l][k]; if (q.net == n) v.push_back(q); }); }
         std::vector<int> uf(v.size());
         for (size_t i = 0; i < uf.size(); i++) uf[i] = (int)i;
         auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
@@ -226,12 +293,32 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
           std::vector<Rect> rs;
           Rect box = Rect::empty();
           int64_t one = 0;
+          bool own = false;
           for (; j < grp.size() && grp[j].first == grp[i].first; j++) {
             const DShape& q = v[grp[j].second];
             const Rect& r = q.r;
             if (q.kind == DShape::FIXED && q.obj >= 0 && q.obj < 1000000000) one = T.layers[l].minArea;  // the cell layout is larger than its LEF pin
+            if (q.kind != DShape::FIXED) own = true;
             rs.push_back(r); box.merge(r);
             one = std::max(one, r.area());
+          }
+          if (own && rs.size() > 1) {
+            std::vector<std::pair<int, int>> nk;
+            findNecks(rs, T.layers[l].minWidth > 0 ? T.layers[l].minWidth : T.layers[l].width, nk);
+            std::vector<std::vector<Rect>> hs;
+            if (T.layers[l].minEnclosedArea > 0) findHoles(rs, T.layers[l].minEnclosedArea, hs);
+            if (!nk.empty() || !hs.empty()) {
+              // Metal that a pin covers completely does not change the layout of the cell.
+              std::vector<Rect> pin;
+              for (size_t k = i; k < j; k++) if (v[grp[k].second].kind == DShape::FIXED) pin.push_back(v[grp[k].second].r);
+              auto adds = [&](size_t k) { return v[grp[i + k].second].kind != DShape::FIXED && !covered(rs[k], pin); };
+              for (auto& k : nk) if (adds(k.first) || adds(k.second)) part[th].push_back({DrcViolation::MIN_WIDTH, l, rs[k.first].intersect(rs[k.second]), n, -1});
+              for (auto& h : hs) {
+                bool ours = false;
+                for (size_t k = 0; k < rs.size() && !ours; k++) if (adds(k)) for (auto& q : h) if (q.touches(rs[k])) ours = true;
+                if (ours) part[th].push_back({DrcViolation::HOLE, l, h[0], n, -1});
+              }
+            }
           }
           if (one < T.layers[l].minArea && unionArea(rs) < T.layers[l].minArea) part[th].push_back({DrcViolation::MIN_AREA, l, box, n, -1});
           i = j;

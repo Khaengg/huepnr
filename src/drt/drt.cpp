@@ -143,8 +143,9 @@ class DRouter {
   }
   float apCost(const Ap& a) const;
   void finishNet(int net, const std::vector<std::vector<Node>>& paths, const std::vector<Ap>& used);
-  void fixArea(int net);
-  void fillNotches(int net);
+  void repairNet(int net);
+  template <class F> void fixArea(int level, std::vector<Rect>& v, const std::vector<LShape>& pins, F&& patch) const;
+  template <class F> void fillNotches(int level, std::vector<Rect>& v, F&& patch) const;
   int conflictsOf(int level, const Rect& r) const;
   void routeBatch(const std::vector<int>& nets, int grow, std::vector<Scratch>& scr);
   void addHistory(const DrcViolation& v);
@@ -934,8 +935,7 @@ void DRouter::finishNet(int n, const std::vector<std::vector<Node>>& paths, cons
       i = j;
     }
   }
-  fillNotches(n);
-  fixArea(n);
+  repairNet(n);
 }
 
 int DRouter::conflictsOf(int l, const Rect& r) const {
@@ -953,12 +953,12 @@ int DRouter::conflictsOf(int l, const Rect& r) const {
   return s;
 }
 
-// Extends metal that is smaller than the minimum area along its track.
-void DRouter::fixArea(int n) {
+// Repairs what single tracks cannot see: slots and necks between shapes of the net, small holes
+// and small islands of metal.
+void DRouter::repairNet(int n) {
   Net& N = db_.nets[n];
   std::vector<std::vector<Rect>> sh(hi_ + 1);
   for (auto& w : N.wires) sh[T_.layers[w.layer].level].push_back(w.rect());
-  for (auto& p : N.patches) sh[T_.layers[p.layer].level].push_back(p.r);
   for (auto& v : N.vias) {
     const ViaDef& D = T_.vias[v.via];
     int l = T_.layers[D.bot].level;
@@ -966,95 +966,120 @@ void DRouter::fixArea(int n) {
     if (l + 1 <= hi_) sh[l + 1].push_back(D.topBox.shift(v.p.x, v.p.y));
   }
   std::vector<LShape> ps;
+  bool havePins = false;
   for (int l = lo_; l <= hi_; l++) {
-    int64_t need = T_.rl(l).minArea;
     auto& v = sh[l];
-    if (need <= 0 || v.empty()) continue;
-    std::vector<int> uf(v.size());
-    for (size_t i = 0; i < v.size(); i++) uf[i] = (int)i;
-    auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
-    for (size_t i = 0; i < v.size(); i++) for (size_t j = i + 1; j < v.size(); j++) if (v[i].touches(v[j])) uf[find((int)i)] = find((int)j);
-    const size_t m = uf.size();
-    for (size_t i = 0; i < m; i++) {
-      if (find((int)i) != (int)i) continue;
-      std::vector<Rect> rs;
-      Rect box = Rect::empty();
-      for (size_t j = 0; j < m; j++) if (find((int)j) == (int)i) { rs.push_back(v[j]); box.merge(v[j]); }
-      int64_t area = unionArea(rs);
-      if (area >= need) continue;
-      // Pins on the same layer add their own area.
-      if (ps.empty()) for (int p : N.pins) db_.pinShapes(p, ps);
-      bool onPin = false;
-      for (auto& q : ps) if (q.layer == T_.routing[l] && q.r.touches(box) && q.r.area() + area >= need) onPin = true;
-      if (onPin) continue;
-      const GL& g = G_[l];
-      int grid = std::max(1, T_.mfgGrid);
-      int64_t miss = need - area;
-      int ext = (int)((miss + g.w - 1) / g.w);
-      ext = (ext + grid - 1) / grid * grid;
-      // The patch continues the track of the largest piece.
-      Rect big = rs[0];
-      for (auto& r : rs) if (r.area() > big.area()) big = r;
-      int mid = g.H ? (big.ly + big.hy) / 2 : (big.lx + big.hx) / 2;
-      int a = g.H ? box.lx : box.ly, b = g.H ? box.hx : box.hy;
-      Rect best;
-      int bs = INT32_MAX;
-      for (int k = 0; k <= 4; k++) {
-        static const int order[] = {0, 4, 2, 1, 3};
-        int left = (int)((int64_t)ext * order[k] / 4) / grid * grid, right = ext - left;
-        Rect r = g.H ? Rect(a - left, mid - g.hw, b + right, mid + g.hw) : Rect(mid - g.hw, a - left, mid + g.hw, b + right);
-        int c = db_.die.contains(r) ? conflictsOf(l, r) : 100000;
-        if (c < bs) { bs = c; best = r; }
-        if (c == 0) break;
+    if (v.empty()) continue;
+    const Layer& L = T_.rl(l);
+    int mw = L.minWidth > 0 ? L.minWidth : L.width;
+    auto patch = [&](const Rect& r) { N.patches.push_back({T_.routing[l], r}); v.push_back(r); };
+    fillNotches(l, v, patch);
+    for (int pass = 0; pass < 3; pass++) {
+      size_t m = v.size();
+      std::vector<std::pair<int, int>> nk;
+      findNecks(v, mw, nk);
+      for (auto& k : nk) {
+        // A square block over the neck, inside the box of both shapes.
+        const Rect a = v[k.first], b = v[k.second];
+        Rect q = a.intersect(b), box = a;
+        box.merge(b);
+        int dx = std::max(0, mw - q.w()), dy = std::max(0, mw - q.h());
+        q = Rect(q.lx - (dx + 1) / 2, q.ly - (dy + 1) / 2, q.hx + (dx + 1) / 2, q.hy + (dy + 1) / 2);
+        if (q.lx < box.lx) q = q.shift(box.lx - q.lx, 0); else if (q.hx > box.hx) q = q.shift(box.hx - q.hx, 0);
+        if (q.ly < box.ly) q = q.shift(0, box.ly - q.ly); else if (q.hy > box.hy) q = q.shift(0, box.hy - q.hy);
+        int g = std::max(1, T_.mfgGrid);
+        q = Rect(q.lx / g * g, q.ly / g * g, (q.hx + g - 1) / g * g, (q.hy + g - 1) / g * g);
+        patch(q);
       }
-      N.patches.push_back({T_.routing[l], best});
-      v.push_back(best);
+      if (L.minEnclosedArea > 0) {
+        std::vector<std::vector<Rect>> hs;
+        findHoles(v, L.minEnclosedArea, hs);
+        for (auto& h : hs) { Rect q = Rect::empty(); for (auto& r : h) q.merge(r); patch(q); }
+      }
+      if (v.size() == m) break;
+      fillNotches(l, v, patch);
     }
+    if (L.minArea <= 0) continue;
+    if (!havePins) { havePins = true; for (int p : N.pins) db_.pinShapes(p, ps); }
+    fixArea(l, v, ps, patch);
+  }
+}
+
+// Extends metal that is smaller than the minimum area along its track.
+template <class F>
+void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<LShape>& ps, F&& patch) const {
+  int64_t need = T_.rl(l).minArea;
+  std::vector<int> uf(v.size());
+  for (size_t i = 0; i < v.size(); i++) uf[i] = (int)i;
+  auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
+  for (size_t i = 0; i < v.size(); i++) for (size_t j = i + 1; j < v.size(); j++) if (v[i].touches(v[j])) uf[find((int)i)] = find((int)j);
+  const size_t m = uf.size();
+  for (size_t i = 0; i < m; i++) {
+    if (find((int)i) != (int)i) continue;
+    std::vector<Rect> rs;
+    Rect box = Rect::empty();
+    for (size_t j = 0; j < m; j++) if (find((int)j) == (int)i) { rs.push_back(v[j]); box.merge(v[j]); }
+    int64_t area = unionArea(rs);
+    if (area >= need) continue;
+    // Pins on the same layer add their own area.
+    bool onPin = false;
+    for (auto& q : ps) if (q.layer == T_.routing[l] && q.r.touches(box) && q.r.area() + area >= need) onPin = true;
+    if (onPin) continue;
+    const GL& g = G_[l];
+    int grid = std::max(1, T_.mfgGrid);
+    int64_t miss = need - area;
+    int ext = (int)((miss + g.w - 1) / g.w);
+    ext = (ext + grid - 1) / grid * grid;
+    // The patch continues the track of the largest piece.
+    Rect big = rs[0];
+    for (auto& r : rs) if (r.area() > big.area()) big = r;
+    int mid = g.H ? (big.ly + big.hy) / 2 : (big.lx + big.hx) / 2;
+    int a = g.H ? box.lx : box.ly, b = g.H ? box.hx : box.hy;
+    Rect best;
+    int bs = INT32_MAX;
+    for (int k = 0; k <= 4; k++) {
+      static const int order[] = {0, 4, 2, 1, 3};
+      int left = (int)((int64_t)ext * order[k] / 4) / grid * grid, right = ext - left;
+      Rect r = g.H ? Rect(a - left, mid - g.hw, b + right, mid + g.hw) : Rect(mid - g.hw, a - left, mid + g.hw, b + right);
+      int c = db_.die.contains(r) ? conflictsOf(l, r) : 100000;
+      if (c < bs) { bs = c; best = r; }
+      if (c == 0) break;
+    }
+    patch(best);
   }
 }
 
 // Closes slots between shapes of the same net that are narrower than the spacing rule.
-void DRouter::fillNotches(int n) {
-  Net& N = db_.nets[n];
-  std::vector<std::vector<Rect>> sh(hi_ + 1);
-  for (auto& w : N.wires) sh[T_.layers[w.layer].level].push_back(w.rect());
-  for (auto& v : N.vias) {
-    const ViaDef& D = T_.vias[v.via];
-    int l = T_.layers[D.bot].level;
-    if (l >= lo_) sh[l].push_back(D.botBox.shift(v.p.x, v.p.y));
-    if (l + 1 <= hi_) sh[l + 1].push_back(D.topBox.shift(v.p.x, v.p.y));
-  }
-  for (int l = lo_; l <= hi_; l++) {
-    auto& v = sh[l];
-    int sp = G_[l].sp, w = G_[l].w;
-    std::sort(v.begin(), v.end());
-    size_t m = v.size();
-    for (size_t i = 0; i < m; i++)
-      for (size_t j = i + 1; j < m && v[j].lx < v[i].hx + sp; j++) {
-        const Rect a = v[i], b = v[j];
-        int dx = gapX(a, b), dy = gapY(a, b);
-        if ((dx == 0 && dy == 0) || (int64_t)dx * dx + (int64_t)dy * dy >= (int64_t)sp * sp) continue;
-        Rect g;
-        if (dy == 0) g = Rect(std::min(a.hx, b.hx), std::max(a.ly, b.ly), std::max(a.lx, b.lx), std::min(a.hy, b.hy));
-        else if (dx == 0) g = Rect(std::max(a.lx, b.lx), std::min(a.hy, b.hy), std::min(a.hx, b.hx), std::max(a.ly, b.ly));
-        else {
-          // Corner to corner: a block that overlaps both.
-          const Rect &L = a.lx < b.lx ? a : b, &R = a.lx < b.lx ? b : a;
-          g.lx = L.hx - w; g.hx = R.lx + w;
-          if (L.hy <= R.ly) { g.ly = L.hy - w; g.hy = R.ly + w; } else { g.ly = R.hy - w; g.hy = L.ly + w; }
-        }
-        std::vector<Rect> c;
-        for (size_t k = 0; k < v.size(); k++) if (v[k].touches(g)) c.push_back(v[k].intersect(g));
-        if (g.area() > 0 && unionArea(c) == g.area()) continue;
-        if (dx == 0 || dy == 0) {
-          // A very thin overlap would leave a sliver.
-          if (dy == 0 && g.h() < w) { g.ly = std::max(std::min(a.ly, b.ly), g.ly - (w - g.h())); g.hy = std::max(g.hy, g.ly + w); }
-          if (dx == 0 && g.w() < w) { g.lx = std::max(std::min(a.lx, b.lx), g.lx - (w - g.w())); g.hx = std::max(g.hx, g.lx + w); }
-        }
-        N.patches.push_back({T_.routing[l], g});
-        v.push_back(g);
+template <class F>
+void DRouter::fillNotches(int l, std::vector<Rect>& v, F&& patch) const {
+  int sp = G_[l].sp, w = G_[l].w;
+  std::vector<Rect> s = v;
+  std::sort(s.begin(), s.end());
+  size_t m = s.size();
+  for (size_t i = 0; i < m; i++)
+    for (size_t j = i + 1; j < m && s[j].lx < s[i].hx + sp; j++) {
+      const Rect a = s[i], b = s[j];
+      int dx = gapX(a, b), dy = gapY(a, b);
+      if ((dx == 0 && dy == 0) || (int64_t)dx * dx + (int64_t)dy * dy >= (int64_t)sp * sp) continue;
+      Rect g;
+      if (dy == 0) g = Rect(std::min(a.hx, b.hx), std::max(a.ly, b.ly), std::max(a.lx, b.lx), std::min(a.hy, b.hy));
+      else if (dx == 0) g = Rect(std::max(a.lx, b.lx), std::min(a.hy, b.hy), std::min(a.hx, b.hx), std::max(a.ly, b.ly));
+      else {
+        // Corner to corner: a block that overlaps both.
+        const Rect &L = a.lx < b.lx ? a : b, &R = a.lx < b.lx ? b : a;
+        g.lx = L.hx - w; g.hx = R.lx + w;
+        if (L.hy <= R.ly) { g.ly = L.hy - w; g.hy = R.ly + w; } else { g.ly = R.hy - w; g.hy = L.ly + w; }
       }
-  }
+      std::vector<Rect> c;
+      for (auto& q : v) if (q.touches(g)) c.push_back(q.intersect(g));
+      if (g.area() > 0 && unionArea(c) == g.area()) continue;
+      if (dx == 0 || dy == 0) {
+        // A very thin overlap would leave a sliver.
+        if (dy == 0 && g.h() < w) { g.ly = std::max(std::min(a.ly, b.ly), g.ly - (w - g.h())); g.hy = std::max(g.hy, g.ly + w); }
+        if (dx == 0 && g.w() < w) { g.lx = std::max(std::min(a.lx, b.lx), g.lx - (w - g.w())); g.hx = std::max(g.hx, g.lx + w); }
+      }
+      patch(g);
+    }
 }
 
 void DRouter::addHistory(const DrcViolation& v) {
@@ -1179,11 +1204,11 @@ DrtResult DRouter::run() {
     int fl = 0;
     for (int n : list) fl += !db_.nets[n].routed;
     if (opt_.verbose) {
-      int k[6] = {0};
+      int k[8] = {0};
       for (auto& v : vio) k[v.kind]++;
       int64_t pops = 0;
       for (auto& s : scr) { pops += s.pops; s.pops = 0; }
-      out("  iteration %2d: %6d nets, %6d violations (short %d, spacing %d, cut %d, notch %d, area %d), %d unrouted, %.1fs (check %.1fs, %.1f M nodes)", it, (int)cur.size(), (int)vio.size(), k[0], k[1], k[3], k[2], k[4] + k[5], fl, tm.sec(), t1.sec() - tr, pops * 1e-6);
+      out("  iteration %2d: %6d nets, %6d violations (short %d, spacing %d, cut %d, other %d), %d unrouted, %.1fs (check %.1fs, %.1f M nodes)", it, (int)cur.size(), (int)vio.size(), k[0], k[1], k[3], (int)vio.size() - k[0] - k[1] - k[3], fl, tm.sec(), t1.sec() - tr, pops * 1e-6);
     }
     res.iterations = it + 1;
     if ((int)vio.size() + 1000 * fl < best) {

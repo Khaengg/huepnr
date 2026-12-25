@@ -58,12 +58,18 @@ void collectRoutes(const Db& db, LayerShapes& out);
 void netShapes(const Db& db, int net, std::vector<std::vector<DShape>>& perLayer);
 
 struct DrcViolation {
-  enum Kind : uint8_t { SHORT, SPACING, NOTCH, CUT_SPACING, MIN_AREA, OFF_DIE } kind;
+  enum Kind : uint8_t { SHORT, SPACING, NOTCH, CUT_SPACING, MIN_AREA, OFF_DIE, MIN_WIDTH, HOLE } kind;
   int layer;
   Rect r;
   int a, b;  // nets, -1 for obstructions
 };
 const char* drcKindName(DrcViolation::Kind k);
+
+// Places where two overlapping or touching shapes of one net meet in a neck narrower than the
+// minimum width. Reports the index pairs into v.
+void findNecks(const std::vector<Rect>& v, int minWidth, std::vector<std::pair<int, int>>& out);
+// Holes in the union of the shapes with less than minArea, each as a list of rectangles.
+void findHoles(const std::vector<Rect>& v, int64_t minArea, std::vector<std::vector<Rect>>& out);
 
 // Checks the routes against each other and against everything fixed. When nets is given only
 // problems that involve one of them are reported.
