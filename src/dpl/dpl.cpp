@@ -134,6 +134,73 @@ class Abacus {
   }
 };
 
+// A cell fits into no row piece although the rows have room in total. Moves smaller cells out of one piece
+// into the gaps of others.
+bool makeRoom(Abacus& A, int cell) {
+  Db& db = A.db;
+  const Rows& R = A.R;
+  const int ns = (int)R.segs.size();
+  auto width = [&](int c) { return (double)db.macOf(c).w; };
+  auto room = [&](int s) { return R.segs[s].x1 - R.segs[s].x0 - A.st[s].used; };
+  auto way = [&](int c, int s) {  // from the place of a cell to a piece
+    const Seg& S = R.segs[s];
+    const double x = db.insts[c].x;
+    return std::fabs((double)R.ys[S.row] - db.insts[c].y) + std::max({0.0, S.x0 - x, x + width(c) - S.x1});
+  };
+  const double w = width(cell);
+  double best = 1e18;
+  int to = -1;
+  std::vector<std::pair<int, int>> moves;  // cell, new piece
+  for (int s = 0; s < ns; s++) {
+    double cost = way(cell, s), need = w - room(s);
+    if (R.segs[s].x1 - R.segs[s].x0 < w || cost >= best) continue;
+    std::vector<int> v;
+    for (int c : A.st[s].cells) if (width(c) < w) v.push_back(c);
+    std::sort(v.begin(), v.end(), [&](int a, int b) { return width(a) != width(b) ? width(a) > width(b) : a < b; });
+    std::map<int, double> taken;
+    std::vector<std::pair<int, int>> mv;
+    for (int c : v) {
+      if (need <= 0 || cost >= best) break;
+      int t = -1;
+      double d = 1e18;
+      for (int k = 0; k < ns; k++) {
+        if (k == s || room(k) < width(c)) continue;
+        auto it = taken.find(k);
+        if (it != taken.end() && room(k) - it->second < width(c)) continue;
+        if (double q = way(c, k); q < d) { d = q; t = k; }
+      }
+      if (t < 0) continue;
+      mv.emplace_back(c, t);
+      taken[t] += width(c);
+      need -= width(c);
+      cost += d;
+    }
+    if (need > 0 || cost >= best) continue;
+    best = cost;
+    to = s;
+    moves = std::move(mv);
+  }
+  if (to < 0) return false;
+  std::map<int, std::vector<int>> now;  // the changed pieces and their cells
+  now[to] = A.st[to].cells;
+  now[to].push_back(cell);
+  for (auto& m : moves) {
+    auto& from = now[to];
+    from.erase(std::find(from.begin(), from.end(), m.first));
+    if (!now.count(m.second)) now[m.second] = A.st[m.second].cells;
+    now[m.second].push_back(m.first);
+  }
+  for (auto& e : now) {
+    std::sort(e.second.begin(), e.second.end(), [&](int a, int b) {
+      const double xa = db.insts[a].x + width(a) / 2, xb = db.insts[b].x + width(b) / 2;
+      return xa != xb ? xa < xb : a < b;
+    });
+    A.st[e.first] = SegState();
+    for (int c : e.second) A.insert(e.first, c, db.insts[c].x, width(c));
+  }
+  return true;
+}
+
 }  // namespace
 
 LegalizeResult legalize(Db& db, bool verbose) {
@@ -155,6 +222,7 @@ LegalizeResult legalize(Db& db, bool verbose) {
   });
   std::vector<Point> org(db.insts.size());
   for (int c : cells) org[c] = Point(db.insts[c].x, db.insts[c].y);
+  std::vector<int> left;  // cells without a place
   for (int c : cells) {
     const Inst& I = db.insts[c];
     double w = db.mac(I).w;
@@ -182,10 +250,12 @@ LegalizeResult legalize(Db& db, bool verbose) {
       }
       if (!any && d > 0 && best < 1e17) break;
     }
-    if (bs < 0) { res.failed++; continue; }
+    if (bs < 0) { left.push_back(c); continue; }
     A.insert(bs, c, I.x, w);
   }
-  if (res.failed) fail("DPL", 4, "%d cells do not fit into the rows", res.failed);
+  std::stable_sort(left.begin(), left.end(), [&](int a, int b) { return db.macOf(a).w > db.macOf(b).w; });
+  for (int c : left) if (!makeRoom(A, c)) res.failed++;
+  if (res.failed) fail("DPL", 4, "%d cells do not fit into the rows; the floorplan needs more room", res.failed);
   // Snap clusters to sites, keeping the order.
   double sum = 0, mx = 0;
   for (size_t s = 0; s < R.segs.size(); s++) {

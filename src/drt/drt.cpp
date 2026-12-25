@@ -44,6 +44,9 @@ const float kConfFirst = 8.f, kConfRepair = 16.f;
 const float kPast = 8.f;
 // Both prices grow from round to round.
 const float kConfGrowth = 1.05f, kPastGrowth = 0.1f;
+// After this many rounds without progress wires may change the track on every level. Where two cuts on
+// neighbouring tracks are too close, a wire has no other way to the next track.
+const int kStallJogs = 4;
 // Below this number of violations the nets next to them move as well.
 const int kFewViolations = 200;
 // Price of blocking the entry of another pin, in via costs.
@@ -196,7 +199,7 @@ class DRouter {
   static bool any(const uint8_t* x) { uint32_t u; memcpy(&u, x, 4); return u != 0; }
   std::vector<Counters> C_;
   std::vector<uint8_t> ap_[4];
-  int jogMax_ = 0;               // highest level with jogs
+  int jogMax_ = 0;               // highest level with jogs; all levels once the rounds make no progress
   LayerShapes fixed_;
   int tile_ = 0, ntx_ = 0, nty_ = 0;
   float viaCost_ = 0, conf_ = 0, hist_ = 0, resv_ = 0;
@@ -391,7 +394,7 @@ void DRouter::stampTo(int l, const Rect& r, Kind f, int d, int rw) {
       size_t q = g.id(t, 0);
       for (int c = c0; c <= c1; c++) add(C_[q + c].w[f], d);
     }
-    if (l <= jogMax_) {
+    {
       int sj = Y.spacingFor(std::max(rw, g.w), r.maxDim());
       int c0 = (int)(std::upper_bound(g.C.begin(), g.C.end(), alo - g.hw - sj) - g.C.begin()), c1 = (int)(std::lower_bound(g.C.begin(), g.C.end(), ahi + g.hw + sj) - g.C.begin());
       int j0 = std::max(0, t0 - 1), j1 = std::min(g.nt - 1, t1);
@@ -1552,6 +1555,7 @@ DrtResult DRouter::run() {
       saved.clear();
       bestVio = vio;
     } else if (++stall > 12) break;
+    if (stall >= kStallJogs) jogMax_ = hi_;
     if (best == 0) break;
     if (it + 1 == opt_.iterations) break;
     for (auto& v : vio) addHistory(v);

@@ -9,7 +9,11 @@ phần [Giới hạn](#8-giới-hạn) trước khi tin một con số.
 
 ## 1. Cài đặt
 
-Đã thử trên Ubuntu 24.04. Cần trình biên dịch C++17, `make` và Tcl 8.6.
+Gói zip đã có sẵn `build/huepnr` cho Linux x86-64, không cần cài thêm gì. Giải nén rồi gõ
+`build/huepnr -version`, in ra số phiên bản là dùng được, chuyển qua mục 2. Nếu máy báo `Permission denied`
+thì chạy `chmod +x build/huepnr`.
+
+Muốn tự build thì cần trình biên dịch C++17, `make` và Tcl 8.6 (đã thử trên Ubuntu 24.04):
 
 ```bash
 sudo apt install g++ make tcl-dev
@@ -44,9 +48,9 @@ SRAM, chỉ có trên Nangate45).
 Sau mỗi bước flow in một dòng tóm tắt như sau:
 
 ```
-placed                   setup WNS   -0.009 TNS     -0.009   hold WNS    0.459 TNS    0.000   area 2719 um2
-after clock tree         setup WNS   -0.025 TNS     -0.025   hold WNS    0.450 TNS    0.000   area 2783 um2
-repaired                 setup WNS   -0.006 TNS     -0.006   hold WNS    0.449 TNS    0.000   area 2779 um2
+placed                   setup WNS   -0.052 TNS     -0.411   hold WNS    0.485 TNS    0.000   area 2736 um2
+after clock tree         setup WNS   -0.079 TNS     -0.805   hold WNS    0.448 TNS    0.000   area 2800 um2
+repaired                 setup WNS    0.028 TNS      0.000   hold WNS    0.448 TNS    0.000   area 2766 um2
 ```
 
 - **WNS** ở đây là slack xấu nhất, có thể dương. Dương hoặc bằng 0 là đạt.
@@ -149,10 +153,10 @@ grep "HPWL\|overflow\|detailed route:" /tmp/u*.log
 
 | utilization | die (µm) | HPWL sau global placement (mm) | dây thật (mm) | dây thật / HPWL | overflow |
 |--:|---|--:|--:|--:|--:|
-| 45 | 374 x 375 | 111.0 | 132.6 | 1.19 | 3 |
-| 60 | 324 x 326 | 102.6 | 123.8 | 1.21 | 3 |
-| 75 | 291 x 293 | 95.7 | 121.9 | 1.27 | 15 |
-| 85 | 273 x 274 | 91.7 | 127.6 | 1.39 | 55 |
+| 45 | 374 x 375 | 111.0 | 131.9 | 1.19 | 5 |
+| 60 | 324 x 326 | 102.6 | 123.9 | 1.21 | 3 |
+| 75 | 291 x 293 | 95.7 | 122.0 | 1.27 | 16 |
+| 85 | 273 x 274 | 91.7 | 134.1 | 1.46 | 60 |
 
 Die nhỏ lại thì các cell gần nhau hơn, nên HPWL giảm đều. Nhưng HPWL chỉ là khoảng cách, không biết chỗ nào
 hết track. Từ 75 lên 85, router phải đi vòng nên dây thật dài ra dù HPWL vẫn giảm. Vì vậy nhìn mỗi HPWL thì
@@ -173,14 +177,14 @@ build/huepnr -exit flow/flow.tcl sky130hd gcd sdc=/tmp/p26.sdc out=/tmp/p26
 
 | chu kỳ (ns) | WNS cuối (ns) | chu kỳ trừ WNS (ns) | diện tích cell (µm²) | công suất ước lượng (mW) |
 |--:|--:|--:|--:|--:|
-| 3.0 | 0.026 | 2.97 | 2879 | 1.78 |
-| 2.6 | -0.242 | 2.84 | 3133 | 2.21 |
-| 2.2 | -0.614 | 2.81 | 3082 | 2.56 |
-| 1.8 | -1.004 | 2.80 | 3213 | 3.27 |
+| 3.0 | 0.026 | 2.97 | 2778 | 1.73 |
+| 2.6 | -0.224 | 2.82 | 3172 | 2.24 |
+| 2.2 | -0.607 | 2.81 | 3208 | 2.65 |
+| 1.8 | -1.040 | 2.84 | 3213 | 3.25 |
 
 "Chu kỳ trừ WNS" là chu kỳ nhỏ nhất mà mạch chạy được. Nó dừng ở khoảng 2.8 ns: tới đó phần mềm đã làm hết
 cách, siết thêm bao nhiêu thì WNS xấu đi gần bấy nhiêu. Muốn nhanh hơn nữa thì phải sửa RTL hoặc tổng hợp
-lại. Diện tích tăng thêm khoảng 12% và công suất gần gấp đôi mà tốc độ hầu như không đổi, nên đặt constraint
+lại. Diện tích tăng thêm khoảng 15% và công suất gần gấp đôi mà tốc độ hầu như không đổi, nên đặt constraint
 không thể đạt là lãng phí.
 
 </details>
@@ -213,11 +217,11 @@ build/huepnr -exit flow/flow.tcl sky130hd riscv32i timing_driven=1 out=/tmp/td1
 
 | timing_driven | HPWL sau global placement (mm) | WNS lúc đó | TNS lúc đó | WNS cuối | diện tích cell cuối (µm²) |
 |--:|--:|--:|--:|--:|--:|
-| 1 | 246.4 | -3.624 | -1518 | 0.068 | 66819 |
-| 0 | 211.6 | -4.654 | -2521 | 0.060 | 67586 |
+| 1 | 246.4 | -3.624 | -1518 | 0.059 | 67168 |
+| 0 | 211.6 | -4.654 | -2521 | 0.097 | 68406 |
 
 Placer kéo các cell trên đường xấu lại gần nhau, nên những net khác dài ra: tổng dây tăng 16%, đổi lại WNS
-tốt hơn 1 ns trước khi sửa. Cuối cùng cả hai đều đạt vì bước sửa timing bù được phần thua, chỉ tốn hơn 1%
+tốt hơn 1 ns trước khi sửa. Cuối cùng cả hai đều đạt vì bước sửa timing bù được phần thua, chỉ tốn gần 2%
 diện tích. Trên mẫu này lợi ích nhỏ. Đừng tin một tùy chọn "timing-driven" là luôn tốt hơn, hãy đo.
 
 </details>
@@ -255,6 +259,7 @@ Lần đầu nên để utilization thấp (40 tới 50) và chu kỳ clock rộ
 | `No paths found.`, slack `INF` | chưa có `create_clock`, hoặc sai tên port nên lệnh trong SDC không bắt được gì | cảnh báo `TCL-0001 object ... was not found`, `report_clocks` |
 | WNS âm rất lớn ngay ở dòng `zero wire load` | constraint hoặc netlist, không phải placement | `report_checks`, xem lại chu kỳ và I/O delay |
 | Overflow nhiều, detailed route không về 0 | utilization cao, macro chừa khe hẹp | giảm `utilization`, xem bản đồ độ dày dây trong `layout.html` |
+| `WARNING RSZ-0017`, `ERROR DPL-0004` | các hàng đã gần đầy, không còn chỗ thêm buffer hoặc đặt cell | giảm `utilization` |
 | Hold vi phạm nhiều ở đường in2reg | input delay min nhỏ hơn latency của clock | `report_checks -path_delay min`, `report_clock_skew` |
 | `WARNING TCL-0002` | option được nhận cho tương thích nhưng không có tác dụng | `help <lệnh>` |
 | `WARNING SDC-0006` | constraint chưa hỗ trợ, **đã bị bỏ qua** | đọc lại xem kết quả có còn ý nghĩa không |

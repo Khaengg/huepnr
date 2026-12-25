@@ -194,7 +194,7 @@ void writeGds(const Db& db, const std::string& file, const GdsOptions& opt) {
   o.str(LIBNAME, "HUEPNR");
   std::string u;
   Stream::add8(u, 1.0 / upm);
-  Stream::add8(u, 1e-6 / upm);
+  Stream::add8(u, 1.0 / (1e6 * upm));  // not 1e-6 / upm, which is one bit off for 10000 units per micron
   o.rec(UNITS, 5, u);
 
   // Library cells in use, with everything they refer to.

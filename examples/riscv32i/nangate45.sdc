@@ -1,5 +1,5 @@
 # Single-cycle RV32I processor on Nangate45. Times in ns, capacitances in fF.
-set period 2.65
+set period 2.7
 create_clock -name clk -period $period [get_ports clk]
 set_clock_uncertainty [expr {$period * 0.02}] [get_clocks clk]
 set_input_delay  [expr {$period * 0.3}] -clock clk [all_inputs -no_clocks]

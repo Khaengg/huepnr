@@ -18,7 +18,10 @@ Hướng dẫn tiếng Việt: [docs/HUONG_DAN.md](docs/HUONG_DAN.md)
 
 ## Build
 
-You need a C++17 compiler, make and the Tcl 8.6 headers.
+The release archive has a binary for x86-64 Linux in `build/huepnr` that needs no libraries. If it runs on
+your machine, go on with [First run](#first-run).
+
+To build it yourself you need a C++17 compiler, make and the Tcl 8.6 headers.
 
 ```
 sudo apt install g++ make tcl-dev        # Debian, Ubuntu
@@ -26,7 +29,8 @@ make -j                                  # makes build/huepnr
 make test                                # about 5 seconds
 ```
 
-CMake works too: `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`.
+CMake works too: `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`. `make static` makes
+a binary without dependencies, and `tools/package.sh` puts it into an archive together with the sources.
 
 ## First run
 
@@ -82,11 +86,22 @@ finds at the end.
 
 ## How far to trust it
 
-These checks were made with other tools on results of the flow:
+Other tools checked the final files of all 15 runs in the table above:
 
-<!-- checks -->
+| Question | Checked with | Result |
+|---|---|---|
+| Is the timing right? | OpenSTA 2.5 with the final netlist, SDC and SPEF | Setup and hold slack of all 14,164 end points. With OpenSTA's Arnoldi delay calculator the average difference is at most 4 ps in any design, the largest single one 32 ps, and the worst slack of a design differs by at most 5 ps. With its default calculator these numbers are 28, 44 and 38 ps |
+| Is it still the same circuit? | Yosys and ABC | The final netlist is proven equivalent to the input netlist in 14 runs. `hist` is not covered, as the script cannot handle its memories |
+| Are the layout rules met? | KLayout with the public DRC decks | No violation, except in `aes` on Nangate45, where the deck reports one net for `METAL5_ANTENNA`. It adds up pieces of metal5 that only meet through metal6; counted in the order in which the layers are made there is none |
+| Does the layout match the netlist? | KLayout with the public LVS deck | All 7 SKY130HD layouts match. There is no public deck for Nangate45 |
+| Are cells and power grid sound? | OpenROAD (February 2024) | Legal placement and connected VDD and VSS in all 15 |
+| Are antennas repaired? | KLayout on the GDS shapes, OpenROAD | None on SKY130HD by the shapes. OpenROAD reports one net each in `riscv32i` and `picorv32`: it applies the limit for wires without diffusion, although a diode is connected below |
+| Is the extraction right? | OpenRCX with the same rule tables | Total capacitance of `riscv32i`: +0.3% on Nangate45, -1.6% on SKY130HD |
 
-`test/run.sh` repeats the comparisons with OpenSTA against stored reference numbers.
+What nobody checked: silicon. The power numbers are estimates from assumed activity; for arithmetic logic
+they can be off by a factor of two and more.
+
+`test/run.sh` repeats a part of the comparison with OpenSTA against stored reference numbers.
 
 ## Folders
 

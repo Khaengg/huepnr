@@ -326,6 +326,7 @@ int Resizer::repairSetup(const RszOptions& o) {
   }
   line("paths");
   if (o.verbose) info("RSZ", 12, "repair_timing -setup: wns %.4f -> %.4f, tns %.3f -> %.3f, violating endpoints %d -> %d, %d resized, %d buffers, %d pin swaps, area %+.1f%%, %.1fs", w0 / sta_.timeUnit, sta_.worstSlack(MAX) / sta_.timeUnit, t0 / sta_.timeUnit, sta_.tns(MAX) / sta_.timeUnit, v0, sta_.violations(MAX), st_.resized, st_.buffers, st_.swapped, 100 * (usedArea_ / a0 - 1), tm.sec());
+  warnIfFull(o, sta_.worstSlack(MAX) < 0);
   commit();
   return st_.resized + st_.buffers + st_.swapped;
 }
@@ -430,6 +431,7 @@ int Resizer::repairHold(const RszOptions& o) {
     info("RSZ", 14, "repair_timing -hold: worst slack %.4f -> %.4f, tns %.3f -> %.3f, violating endpoints %d -> %d, %d buffers, area %+.1f%%, setup wns %.4f, %.1fs", w0 / sta_.timeUnit, sta_.worstSlack(MIN) / sta_.timeUnit, t0 / sta_.timeUnit, sta_.tns(MIN) / sta_.timeUnit, v0, (int)sta_.violatingEndpoints(MIN, o.holdMargin).size(), st_.buffers, 100 * (usedArea_ / a0 - 1), sta_.wns(MAX) / sta_.timeUnit, tm.sec());
     if (blocked) warn("RSZ", 15, "%d endpoints have no setup slack for hold buffers", blocked);
   }
+  warnIfFull(o, sta_.worstSlack(MIN) < o.holdMargin);
   commit();
   return st_.buffers;
 }

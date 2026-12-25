@@ -29,6 +29,7 @@ const std::vector<int>& Resizer::sizes(int macro) {
 }
 
 void Resizer::prepare(const RszOptions& o) {
+  full_ = false;
   slewKeep_ = 1 - o.slewMargin / 100;
   capKeep_ = 1 - o.capMargin / 100;
   if (!sta_.hasLib()) fail("RSZ", 1, "read a Liberty library first");
@@ -83,7 +84,14 @@ void Resizer::prepare(const RszOptions& o) {
 bool Resizer::areaLeft(const RszOptions& o, double extra) {
   double core = db_.toUm2(db_.coreArea());
   double lim = o.maxUtil > 0 ? o.maxUtil / 100 : 0.95;
-  return core <= 0 || usedArea_ + extra <= lim * core;
+  if (core <= 0 || usedArea_ + extra <= lim * core) return true;
+  full_ = true;
+  return false;
+}
+
+void Resizer::warnIfFull(const RszOptions& o, bool problemsLeft) {
+  if (!full_ || !problemsLeft || !o.verbose) return;
+  warn("RSZ", 17, "the cells take %.1f%% of the core, there is no room for more repairs; a larger floorplan would help", 100 * usedArea_ / db_.toUm2(db_.coreArea()));
 }
 
 const std::vector<std::vector<int>>& Resizer::commuting(const LibCell* lc) {
@@ -250,6 +258,7 @@ int Resizer::repairDesign(const RszOptions& o) {
   }
   sta_.update();
   if (o.verbose) info("RSZ", 10, "repair_design: %d nets violated limits, inserted %d buffers, resized %d drivers, %d nets left, %.1fs", first, st_.buffers, st_.resized, left, tm.sec());
+  warnIfFull(o, left > 0);
   metric("rsz_design_buffers", st_.buffers);
   metric("rsz_design_left", left);
   commit();

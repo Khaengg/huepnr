@@ -64,9 +64,10 @@ overshoots by far in arithmetic logic.
 
 Rows and tracks follow the site and track definitions. IO pins sit on tracks next to the cells they
 connect to. The power grid has rails on the lowest layer, straps on upper layers, optional rings, and via
-stacks where the nets cross. A strap that would hang over the edge of the core is left out. Around macros the rows are cut; a channel between two macros is often too
-narrow for the regular straps, so it gets straps of its own. Pieces of strap that a macro cuts off from
-the rest are removed. `check_power_grid` walks over all shapes and reports pins that are not connected.
+stacks where the nets cross. A strap that would hang over the edge of the core is left out. Around macros
+the rows are cut; a channel between two macros is often too narrow for the regular straps, so it gets
+straps of its own. Pieces of strap that a macro cuts off from the rest are removed. `check_power_grid`
+walks over all shapes and reports pins that are not connected.
 
 **IR drop** (`irdrop.cpp`). The grid becomes a resistor network. Every cell draws its average current from
 the rail under it and conjugate gradients solve for the voltage at every node. This is a static
@@ -95,9 +96,11 @@ the target density.
 ## Legal positions and detailed placement (`dpl/`)
 
 Legalization puts cells into rows and sites with the Abacus method: cells are inserted from left to right,
-and each row solves for the positions with the least movement. After that, short local moves reduce the
-wire length: cells go to the best place for their nets, neighbours are swapped, small groups are
-reordered, and cells are mirrored. A map of the track usage limits how many cells may gather in one place.
+and each row solves for the positions with the least movement. In nearly full rows a wide cell may find no
+place although the gaps would be enough in total; then smaller cells of one row move into the gaps of others.
+After that, short local moves reduce the wire length: cells go to the best place for their nets,
+neighbours are swapped, small groups are reordered, and cells are mirrored. A map of the track usage
+limits how many cells may gather in one place.
 
 ## Repair of slew, load, setup and hold (`rsz/`)
 
@@ -143,6 +146,10 @@ Nets with violations are ripped up and routed again. The price of a conflict gro
 and places where violations were seen before stay expensive, so nets that fight over the same track
 finally spread out. Violations that remain are found by an exact check of the final shapes
 (`shapes.cpp`, also behind `check_drc`), not by the counters.
+
+At first only the lowest three routed layers may step sideways to the next track; above them a wire changes
+the track through the layer below or above. That fails where two cuts on neighbouring tracks are too close
+to each other. When the number of violations has not fallen for a few rounds, every layer may step sideways.
 
 Up to 24 nets that do not share a tile are routed at the same time without seeing each other. Their shapes
 are compared afterwards, and a net that clashes goes first in the next round. This keeps the result
