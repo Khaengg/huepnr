@@ -40,6 +40,9 @@ build/huepnr -exit flow/flow.tcl sky130hd cordic utilization=60 out=/tmp/cordic6
 build/huepnr -exit flow/flow.tcl sky130hd cordic from=cts to=route out=/tmp/cordic60
 ```
 
+Chạy tiếp từ giữa bằng `from=` thì phần mềm đọc lại file DEF của bước trước. DEF không chứa guide của global
+route, nên chạy lại riêng bước `finish` có thể ra đường dây hơi khác so với chạy một mạch.
+
 Tám thiết kế mẫu: `gcd`, `spi`, `uart`, `cordic`, `aes`, `picorv32`, `riscv32i`, và `hist` (có hai macro
 SRAM, chỉ có trên Nangate45).
 

@@ -55,6 +55,9 @@ build/huepnr -exit flow/flow.tcl nangate45 aes utilization=70
 build/huepnr -exit flow/flow.tcl nangate45 aes from=cts to=route
 ```
 
+A restart reads the DEF of the stage before. A DEF holds no global route guides, so a run that restarts at `finish`
+may route the few nets it repairs differently from a run in one go.
+
 [examples/README.md](examples/README.md) lists the eight designs and shows how to add your own.
 [platforms/README.md](platforms/README.md) does the same for libraries.
 
