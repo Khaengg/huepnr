@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "db/db.h"
+#include "grt/grt.h"
 #include "sta/sta.h"
 
 struct Tcl_Interp;
@@ -15,9 +16,10 @@ namespace hue {
 struct App {
   Db db;
   Sta sta;
+  GlobalRouter grt;
   Tcl_Interp* tcl = nullptr;
   std::string scriptDir;
-  App() : sta(db) {}
+  App() : sta(db), grt(db) {}
 };
 App& app();
 
@@ -80,5 +82,11 @@ void registerObjects();
 void registerSdc();
 void registerSta();
 void registerPhys();
+void registerRoute();
+
+// Layers and adjustments set by the user for global routing.
+GrtOptions& grtOptions();
+// Used by placement: global route of the current locations as a congestion estimate.
+bool congestionEstimate(int& nx, int& ny, std::vector<float>& ratio);
 
 }  // namespace hue

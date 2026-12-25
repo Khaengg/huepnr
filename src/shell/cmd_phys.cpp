@@ -241,6 +241,8 @@ static void registerPlace() {
     o.maxIter = a.integer("-max_iterations", 1000);
     o.lambda0 = a.num("-init_density_penalty", 8e-5);
     o.timing = a.flag("-timing_driven");
+    o.routability = a.flag("-routability_driven");
+    if (o.routability) o.congestion = congestionEstimate;
     o.skipIo = a.flag("-skip_io");
     o.incremental = a.flag("-incremental") || a.flag("-skip_initial_place");
     o.verbose = !a.flag("-quiet");

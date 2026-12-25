@@ -366,6 +366,7 @@ void registerAll() {
   registerSdc();
   registerSta();
   registerPhys();
+  registerRoute();
   std::string r;
   if (!evalScript(kInit, r)) throw Error("shell initialisation failed: " + r);
 }
