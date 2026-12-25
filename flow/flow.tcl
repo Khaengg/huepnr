@@ -67,7 +67,7 @@ proc fix_routed {} {
     detailed_placement
     filler_placement $pdk(fillers)
     detailed_route -changed -droute_end_iter $cfg(route_iterations)
-    if {[check_antennas]} { repair_antennas $pdk(diode) }
+    repair_antennas $pdk(diode) -ratio_margin $cfg(antenna_margin)
     extract_parasitics
     timing_note "after post-route fix $k"
   }
@@ -98,7 +98,7 @@ array set cfg {
   timing_driven 1 routability_driven 1
   setup_margin 0.0 hold_margin 0.0
   slew_margin 10 cap_margin 10
-  route_iterations 64 post_route_passes 3
+  route_iterations 64 post_route_passes 3 antenna_margin 5
   gds 1 pictures 1
   lefs {} libs {} gds_files {}
   macros {} macro_halo 2.0
@@ -195,7 +195,7 @@ stage route {
   estimate_parasitics -global_routing
   timing_note "global route"
   detailed_route -droute_end_iter $cfg(route_iterations) -output_drc $cfg(out)/route_drc.rpt
-  if {[check_antennas]} { repair_antennas $pdk(diode) }
+  repair_antennas $pdk(diode) -ratio_margin $cfg(antenna_margin)
   save route
 }
 

@@ -127,14 +127,20 @@ void registerSta() {
       out("%-20s %10.4f %20s %-6s %s", c.name.c_str(), c.period / sta().timeUnit, strf("%.4f %.4f", c.wave[0] / sta().timeUnit, c.wave[1] / sta().timeUnit).c_str(), c.propagated ? "prop" : "ideal", s.c_str());
     }
   });
-  addCmd("report_power", G, "power estimate from default activities", {"-activity"}, {}, 0, 0, [](Args& a) {
+  addCmd("report_power", G, "power estimate; -activity is the number of toggles per clock cycle at the inputs, -instances lists single cells", {"-activity", "-instances"}, {}, 0, 0, [](Args& a) {
     if (a.has("-activity")) sta().defaultActivity = a.num("-activity", 0.1);
-    auto r = sta().computePower();
+    std::vector<Sta::Power> cells;
+    auto r = sta().computePower(&cells);
     out("Power (mW), input activity %.2f", sta().defaultActivity);
     out("%-14s %12s %12s %12s %12s", "Group", "Internal", "Switching", "Leakage", "Total");
     auto row = [&](const char* n, const Sta::Power& p) { out("%-14s %12.4g %12.4g %12.4g %12.4g", n, p.internal, p.switching, p.leakage, p.total()); };
     row("Sequential", r.seq); row("Combinational", r.comb); row("Clock", r.clock); row("Macro", r.macro); row("Total", r.total);
     metric("power_total_mW", r.total.total());
+    if (!a.has("-instances")) return;
+    auto insts = resolveInsts(a.str("-instances"));
+    std::stable_sort(insts.begin(), insts.end(), [&](int x, int y) { return cells[x].total() > cells[y].total(); });
+    out("Instance");
+    for (int i : insts) row(db().insts[i].name.c_str(), cells[i]);
   });
   addCmd("report_net", G, "connections, load and slew of a net", {}, {}, 1, 1, [](Args& a) {
     sta().update();

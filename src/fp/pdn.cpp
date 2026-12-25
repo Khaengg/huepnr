@@ -358,8 +358,7 @@ void generatePdn(Db& db, const Pdn& P) {
           int c = (int)p + j * (s.width + sp);
           if (tg) c = tg->start + (int)std::lround((double)(c - tg->start) / tg->step) * tg->step;
           int a = snap(c - s.width / 2, g);
-          if (a < lo - s.width / 2 || a + s.width > hi + s.width / 2) continue;
-          if (a + s.width > (horiz ? db.die.hy : db.die.hx)) continue;
+          if (a < lo || a + s.width > hi) continue;  // a strap over the core edge ends beside its vias
           push(which, L.level, horiz ? Rect(ext.lx, a, ext.hx, a + s.width) : Rect(a, ext.ly, a + s.width, ext.hy), SKind::STRIPE, horiz);
         }
       }

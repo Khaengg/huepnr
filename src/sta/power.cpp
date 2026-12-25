@@ -1,12 +1,53 @@
 // Vectorless power estimate: toggle rates are propagated through the cell functions.
+#include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "sta/sta.h"
 #include "util/log.h"
 
 namespace hue {
 
-Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
+namespace {
+
+// A gate whose inputs change at most once per cycle, all at the same time. Every input is an independent
+// chain of zeros and ones with probability pi of a one and ai toggles per ns. Glitches do not count.
+void toggleOnce(const std::vector<uint8_t>& one, int n, const double* pi, const double* ai, double period, double& prob, double& act) {
+  double next[256], w[256];
+  const int size = 1 << n;
+  for (int m = 0; m < size; m++) { next[m] = one[m]; w[m] = 1; }
+  for (int k = 0; k < n; k++) {
+    const double p = std::min(std::max(pi[k], 1e-6), 1 - 1e-6), half = 0.5 * ai[k] * period;
+    const double up = std::min(half / (1 - p), 1.0), down = std::min(half / p, 1.0);  // chance to leave 0 and 1
+    for (int m = 0; m < size; m++) {
+      w[m] *= m >> k & 1 ? p : 1 - p;
+      if (m >> k & 1) continue;
+      const int h = m | 1 << k;
+      const double a = next[m], b = next[h];
+      next[m] = a + up * (b - a);    // chance of a one in the next cycle, for a zero at input k now
+      next[h] = b + down * (a - b);
+    }
+  }
+  double rise = 0;
+  prob = 0;
+  for (int m = 0; m < size; m++) if (one[m]) prob += w[m]; else rise += w[m] * next[m];
+  act = 2 * rise / period;
+}
+
+// A gate with a clock at an input. Every toggle of an input counts by the chance that the output sees it.
+void toggleDensity(const std::vector<uint8_t>& one, int n, const double* pi, const double* ai, double& prob, double& act) {
+  prob = act = 0;
+  for (int m = 0; m < 1 << n; m++) {
+    double w = 1;
+    for (int k = 0; k < n; k++) w *= m >> k & 1 ? pi[k] : 1 - pi[k];
+    if (one[m]) prob += w;
+    for (int k = 0; k < n; k++) if (one[m] != one[m ^ 1 << k]) act += w * ai[k];
+  }
+}
+
+}  // namespace
+
+Sta::PowerReport Sta::computePower(std::vector<Power>* perInst) {
   update();
   Corner& C = corners[0];
   const Library& L = *C.libs[0];
@@ -22,7 +63,20 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
   double fast = 0;
   for (auto& c : sdc.clocks) if (!c.dead && c.period > 0 && (fast == 0 || c.period < fast)) fast = c.period;
   if (fast == 0) fast = 10;
-  if (perInst) perInst->assign(db.insts.size(), 0);
+  // Output of a cell port for every combination of its inputs.
+  std::map<std::pair<const LibCell*, int>, std::vector<uint8_t>> tables;
+  auto truth = [&](const LibCell* lc, int port, const LibFunc& f, const std::vector<int>& in) -> const std::vector<uint8_t>& {
+    auto& t = tables[{lc, port}];
+    if (t.empty()) {
+      std::vector<int8_t> v(lc->ports.size(), 2);
+      for (int m = 0; m < 1 << in.size(); m++) {
+        for (size_t k = 0; k < in.size(); k++) v[in[k]] = m >> k & 1;
+        t.push_back(f.eval(v) == 1);
+      }
+    }
+    return t;
+  };
+  if (perInst) perInst->assign(db.insts.size(), Power());
   PowerReport R;
   // Register outputs follow their data pins from the second sweep on.
   for (int sweep = 0; sweep < 8; sweep++) {
@@ -73,26 +127,17 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
       std::vector<int> in;
       f.vars(in);
       if (in.size() > 8) { act[p] = (float)(defaultActivity / fast); continue; }
-      // Boolean difference with independent inputs.
-      std::vector<int8_t> v(lc->ports.size(), 2);
-      std::vector<double> pi(in.size()), ai(in.size());
-      for (size_t k = 0; k < in.size(); k++) { int x = pinOfPort(P.inst, in[k]); pi[k] = x >= 0 ? prob[x] : 0.5; ai[k] = x >= 0 ? act[x] : 0; }
-      double p1 = 0, tog = 0;
-      std::vector<double> diff(in.size(), 0);
-      for (int m = 0; m < (1 << in.size()); m++) {
-        double w = 1;
-        for (size_t k = 0; k < in.size(); k++) { bool b = m >> k & 1; v[in[k]] = b; w *= b ? pi[k] : 1 - pi[k]; }
-        int y = f.eval(v);
-        if (y == 1) p1 += w;
-        for (size_t k = 0; k < in.size(); k++) {
-          if (m >> k & 1) continue;
-          v[in[k]] = 1;
-          int z = f.eval(v);
-          v[in[k]] = 0;
-          if (z != y) diff[k] += pi[k] < 1 ? w / (1 - pi[k]) : 0;
-        }
+      const std::vector<uint8_t>& one = truth(lc, pt, f, in);
+      double pi[8], ai[8], p1 = 0, tog = 0;
+      bool clocked = false;
+      for (size_t k = 0; k < in.size(); k++) {
+        const int x = pinOfPort(P.inst, in[k]);
+        pi[k] = x >= 0 ? prob[x] : 0.5;
+        ai[k] = x >= 0 ? act[x] : 0;
+        clocked |= ai[k] * fast > 1.001;
       }
-      for (size_t k = 0; k < in.size(); k++) tog += ai[k] * diff[k];
+      if (clocked) toggleDensity(one, (int)in.size(), pi, ai, p1, tog);
+      else toggleOnce(one, (int)in.size(), pi, ai, fast, p1, tog);
       prob[p] = (float)p1;
       act[p] = (float)tog;
     }
@@ -132,7 +177,7 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
     double lk = lc->leakage;
     Power* g = lc->isMacro ? &R.macro : clkCell ? &R.clock : lc->isSeq() ? &R.seq : &R.comb;
     for (Power* x : {g, &R.total}) { x->internal += in; x->switching += sw; x->leakage += lk; }
-    if (perInst) (*perInst)[i] = in + sw + lk;
+    if (perInst) (*perInst)[i] = {in, sw, lk};
   }
   // Switching power of nets driven by input ports.
   for (auto& P : db.ports) {

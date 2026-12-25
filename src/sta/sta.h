@@ -196,7 +196,7 @@ class Sta {
   // Power (mW), see power.cpp.
   struct Power { double internal = 0, switching = 0, leakage = 0; double total() const { return internal + switching + leakage; } };
   struct PowerReport { Power seq, comb, clock, macro, total; };
-  PowerReport computePower(std::vector<double>* perInst = nullptr);
+  PowerReport computePower(std::vector<Power>* perInst = nullptr);
   double defaultActivity = 0.1;  // toggles per clock cycle at inputs and register outputs
 
  private:

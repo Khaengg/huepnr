@@ -38,9 +38,11 @@ exceptions (false path, multicycle, max/min delay), and the clock pin at the lau
 last one is needed for clock reconvergence pessimism removal (CRPR): the part of the clock path that
 launch and capture share cannot be slow and fast at the same time.
 
-**Delays.** NLDM tables with slew and load. Before the tables are read, the RC tree of the net is reduced
-to a pi model and to an effective capacitance, because a driver does not see the capacitance behind a
-resistive wire at once. Wire delay and slew at the loads come from the moments of the tree.
+**Delays** (`gate.cpp`). NLDM tables with slew and load. The tables know a gate with a plain capacitor, but a
+driver does not see the capacitance behind a resistive wire at once. The RC tree of the net is reduced to a pi
+model, and the gate to a ramp behind a resistor that reproduces the delay and slew of the tables (Dartu,
+Menezes and Pileggi, IEEE TCAD 1996). Delay and slew are then read from the waveform at the pi model. Wire
+delay and slew at the loads come from the moments of the tree.
 
 **Checks.** Setup, hold, recovery, removal, clock gating checks of integrated clock gating cells, output
 delays, max/min delay, and the limits for slew, capacitance and fanout.
@@ -51,14 +53,17 @@ one set of parasitics. The optimizers estimate with the first corner and accept 
 looking at the exact slack, so load the slowest library first.
 
 **Power** (`power.cpp`). Toggle rates and probabilities are propagated through the cell functions; internal
-power comes from the Liberty tables. Activity of the inputs is an assumption, set with
-`set_power_activity`, so read the result as an estimate.
+power comes from the Liberty tables. All inputs of a gate change at the same moment, once per cycle, so
+glitches are not counted, and inputs count as independent of each other. Activity of the inputs is an
+assumption, set with `report_power -activity`. Read the result as an estimate, not as sign-off. The common
+alternative, adding up the toggles of all inputs, counts every path through an XOR tree as a toggle and
+overshoots by far in arithmetic logic.
 
 ## Floorplan and power (`fp/`)
 
 Rows and tracks follow the site and track definitions. IO pins sit on tracks next to the cells they
 connect to. The power grid has rails on the lowest layer, straps on upper layers, optional rings, and via
-stacks where the nets cross. Around macros the rows are cut; a channel between two macros is often too
+stacks where the nets cross. A strap that would hang over the edge of the core is left out. Around macros the rows are cut; a channel between two macros is often too
 narrow for the regular straps, so it gets straps of its own. Pieces of strap that a macro cuts off from
 the rest are removed. `check_power_grid` walks over all shapes and reports pins that are not connected.
 
@@ -113,8 +118,11 @@ After routing, `-post_route` limits this to few changes, because every change me
 The tree is built from the registers upwards. Registers are grouped into compact clusters with similar
 load, each cluster gets a buffer, and these buffers are the sinks of the next level. So every register sees
 the same number of buffers. Branches behind clock gates are built first and join the main tree at the level
-where their latency fits. The tool tries a few slew targets, keeps the tree with the least latency, skew and
-load, and then resizes leaf buffers to reduce the remaining skew.
+where their latency fits. The tool tries a few slew targets and keeps the tree with the least latency, skew and
+load. Then it balances the tree (`balance.cpp`): it times the tree with the delay model of the timing engine and
+tries small changes at the earliest and latest registers as long as the skew shrinks: another size or place for
+a buffer, a register that moves to a neighbouring group, one more buffer. A clock port with a weak driver gets a buffer
+close to it, so that the long wire to the middle of the chip has a strong driver.
 
 ## Global routing (`grt/`)
 
@@ -147,7 +155,8 @@ them as the file is read.
 **Antennas** (`antenna.cpp`). During manufacturing a long wire that is not yet connected to a diffusion can
 collect charge and damage a gate. The checker follows the order in which the layers are made and compares
 the area (or side area) of the metal and cuts of each layer with the connected gate area, using the ratios
-in the LEF. `repair_antennas` adds diodes next to the pins at risk and routes only these nets again.
+in the LEF. `repair_antennas` adds diodes next to the pins at risk and routes only these nets again. Tools
+measure overlapping shapes in slightly different ways, so the flow keeps 5% distance to the limits.
 
 ## Extraction (`rcx/`)
 

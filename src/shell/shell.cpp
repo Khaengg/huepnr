@@ -320,6 +320,17 @@ proc remove_from_collection {a b} {
   foreach x $a { if {[lsearch -exact $b $x] < 0} { lappend r $x } }
   return $r
 }
+# Commands that the Tcl script library brings, for a static binary on a machine without Tcl.
+if {[info commands ::tcl::mathfunc::max] eq ""} {
+  proc ::tcl::mathfunc::max {x args} { foreach y $args { if {$y > $x} { set x $y } }; return $x }
+  proc ::tcl::mathfunc::min {x args} { foreach y $args { if {$y < $x} { set x $y } }; return $x }
+}
+if {[info commands ::clock] eq ""} {
+  namespace ensemble create -command ::clock -map {
+    clicks ::tcl::clock::clicks microseconds ::tcl::clock::microseconds
+    milliseconds ::tcl::clock::milliseconds seconds ::tcl::clock::seconds
+  }
+}
 # Constraint files write bus bits without braces, as in [get_ports a[3]] or a[*].
 if {[info commands ::unknown] ne ""} { rename ::unknown ::unknown_command } else {
   proc ::unknown_command {args} { return -code error "invalid command name \"[lindex $args 0]\"" }

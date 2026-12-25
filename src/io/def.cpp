@@ -443,6 +443,44 @@ void readDef(Db& db, const std::string& file, bool floorplanOnly) {
   info("DEF", 1, "%s: %d components, %d pins, %d nets, %.2fs", file.substr(file.rfind('/') + 1).c_str(), r.nComp, r.nPin, nn, t.sec());
 }
 
+// A wire may run across a pin of its net and end somewhere else. Some readers look for pins only at the
+// ends of wires and at vias, so such a wire is written in two pieces that meet on the pin.
+static std::vector<Wire> cutAtPins(const Db& db, const Net& n) {
+  std::vector<Wire> out = n.wires;
+  std::vector<LShape> ps;
+  for (int pin : n.pins) {
+    ps.clear();
+    db.pinShapes(pin, ps);
+    int hit = -1;
+    Rect at;
+    bool reached = false;
+    for (auto& q : ps) {
+      for (size_t i = 0; i < out.size() && !reached; i++) {
+        const Wire& w = out[i];
+        if (w.layer != q.layer || !w.rect().overlaps(q.r)) continue;
+        reached = q.r.contains(w.a) || q.r.contains(w.b);
+        if (hit < 0) { hit = (int)i; at = q.r; }
+      }
+      for (size_t i = 0; i < n.vias.size() && hit >= 0 && !reached; i++) {
+        const ViaDef& v = db.tech.vias[n.vias[i].via];
+        reached = (v.bot == q.layer || v.top == q.layer) && q.r.contains(n.vias[i].p);
+      }
+      if (reached) break;
+    }
+    if (hit < 0 || reached) continue;
+    Wire w = out[hit];
+    Point c = at.center();
+    const bool h = w.a.y == w.b.y;
+    if (h) c.y = w.a.y; else c.x = w.a.x;
+    const int lo = h ? std::min(w.a.x, w.b.x) : std::min(w.a.y, w.b.y), hi = h ? std::max(w.a.x, w.b.x) : std::max(w.a.y, w.b.y), k = h ? c.x : c.y;
+    if (k <= lo || k >= hi) continue;
+    out[hit].b = c;
+    w.a = c;
+    out.push_back(w);
+  }
+  return out;
+}
+
 void writeDef(const Db& db, const std::string& file) {
   FILE* f = fopen(file.c_str(), "w");
   if (!f) fail("DEF", 20, "cannot write %s", file.c_str());
@@ -581,7 +619,8 @@ void writeDef(const Db& db, const std::string& file) {
     }
     fprintf(f, " + USE %s", n.use == Use::CLOCK ? "CLOCK" : "SIGNAL");
     bool first = true;
-    for (auto& w : n.wires) {
+    const std::vector<Wire> parts = cutAtPins(db, n);
+    for (auto& w : parts) {
       const char* pre = first ? "\n      + ROUTED" : "\n      NEW";
       first = false;
       if (w.a.y == w.b.y) fprintf(f, "%s %s ( %d %d ) ( %d * )", pre, ln(w.layer), w.a.x, w.a.y, w.b.x);

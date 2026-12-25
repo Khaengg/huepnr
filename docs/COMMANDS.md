@@ -1273,7 +1273,7 @@ Without effect: `-congestion_report_file`
 Put diodes next to gates with too much metal and reroute their nets.
 
 ```
-repair_antennas [-iterations value] args
+repair_antennas [-iterations value] [-ratio_margin value] args
 ```
 
 ### `report_congestion`

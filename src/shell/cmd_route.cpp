@@ -101,7 +101,7 @@ static void registerAntenna() {
     info("ANT", 2, "%d antenna violations on %d nets", (int)v.size(), (int)nets.size());
     a.ret(strf("%d", (int)v.size()));
   });
-  addCmd("repair_antennas", G, "put diodes next to gates with too much metal and reroute their nets", {"-iterations"}, {}, 1, 1, [](Args& a) {
+  addCmd("repair_antennas", G, "put diodes next to gates with too much metal and reroute their nets", {"-iterations", "-ratio_margin"}, {}, 1, 1, [](Args& a) {
     AntennaOptions o;
     std::string cell = a.pos[0], pin;
     size_t k = cell.find('/');
@@ -114,6 +114,8 @@ static void registerAntenna() {
     if (m.terms[o.term].antDiff <= 0) warn("ANT", 6, "%s has no ANTENNADIFFAREA, it will not help", cell.c_str());
     if (!db().hasRoutes()) throw Error("run detailed_route first");
     o.iterations = std::max(1, a.integer("-iterations", 5));
+    o.margin = a.num("-ratio_margin", 0) / 100;  // percent, as in OpenROAD
+    if (o.margin < 0 || o.margin >= 1) throw Error("-ratio_margin is a percentage below 100");
     o.route = drtOptions();
     a.ret(strf("%d", repairAntennas(db(), o)));
     sta().par.invalidateAll();

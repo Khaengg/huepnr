@@ -47,5 +47,9 @@ Copy one of the folders and change `platform.tcl`. The flow uses these names:
 | `pdk_tracks` `pdk_tapcells` `pdk_power_grid` | procedures called by the floorplan stage |
 | `pdk_wire_rc` `pdk_routing` | procedures that set the wire RC and the routing layers |
 
-The router covers rules of the kind these two platforms use: spacing tables, end of line, minimum area,
-enclosed area, cut spacing and antenna ratios from the LEF. Newer nodes need more than that.
+`set_wire_rc -signal` is the RC of an average signal wire before routing. In both platforms it is a mix of the
+layers that signals use, fitted to designs whose routed wires were extracted.
+
+The router covers rules of the kind these two platforms use: spacing tables, minimum width, minimum area,
+enclosed area, cut spacing and antenna ratios. A LEF with other rules, such as end-of-line spacing, gives the
+warning `LEF-0003` with their names. Newer nodes need such rules, so do not expect clean results there.

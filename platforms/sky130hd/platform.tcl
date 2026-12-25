@@ -60,8 +60,8 @@ proc pdk_power_grid {core_w core_h} {
   set px [pitch_for $core_w 27.14]
   set py [pitch_for $core_h 27.20]
   add_pdn_stripe  -grid grid -layer met1 -width 0.48 -followpins
-  add_pdn_stripe  -grid grid -layer met4 -width 1.60 -pitch $px -offset [expr {$px / 2}]
-  add_pdn_stripe  -grid grid -layer met5 -width 1.60 -pitch $py -offset [expr {$py / 2}]
+  add_pdn_stripe  -grid grid -layer met4 -width 1.60 -pitch $px -offset [expr {$px / ($px < 27.14 ? 4 : 2)}]
+  add_pdn_stripe  -grid grid -layer met5 -width 1.60 -pitch $py -offset [expr {$py / ($py < 27.20 ? 4 : 2)}]
   add_pdn_connect -grid grid -layers {met1 met4}
   add_pdn_connect -grid grid -layers {met4 met5}
   pdngen

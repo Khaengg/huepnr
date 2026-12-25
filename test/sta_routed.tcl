@@ -30,5 +30,6 @@ read_sdc $ref/routed_ocv.sdc
 compare routed_ocv.txt 0.0002
 read_spef $ref/routed.spef
 compare routed_spef.txt 0.02
+compare routed_arnoldi.txt 0.003
 near "incremental timing" [check_incremental_timing] 0 1e-6
 finish

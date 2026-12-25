@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
   Tcl_FindExecutable(argv[0]);
   Tcl_Interp* ip = Tcl_CreateInterp();
   app().tcl = ip;
-  // A relocated static binary may not find the Tcl script library; the shell works without it.
+  // A static binary may run on a machine without the Tcl script library. The shell works without it.
   if (Tcl_Init(ip) != TCL_OK) Tcl_ResetResult(ip);
   Tcl_SetVar(ip, "tcl_interactive", isatty(0) && !doExit ? "1" : "0", TCL_GLOBAL_ONLY);
   std::vector<std::string> av = rest;

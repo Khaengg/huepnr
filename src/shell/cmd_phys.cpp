@@ -241,7 +241,9 @@ static void registerPower() {
     if (o.net < 0 || !isPG(db().nets[o.net].use)) throw Error("-net needs a power or ground net");
     if (!sta().hasLib()) throw Error("read a Liberty library first");
     o.voltage = a.num("-voltage", sta().corners[0].libs[0]->voltage);
-    sta().computePower(&o.power);
+    std::vector<Sta::Power> power;
+    sta().computePower(&power);
+    for (auto& p : power) o.power.push_back(p.total());
     if (a.has("-vsrc")) {
       std::ifstream f(a.str("-vsrc"));
       if (!f) throw Error("cannot read " + a.str("-vsrc"));

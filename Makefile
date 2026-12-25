@@ -22,6 +22,11 @@ $(BUILD)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(FLAGS) $(CXXFLAGS) -c $< -o $@
 
+# One file that needs no libraries, for Linux machines without Tcl. Uses libtcl8.6.a from the Tcl headers package.
+static:
+	$(MAKE) BUILD=$(BUILD)/static LDFLAGS=-static TCL_LIB="-l:libtcl8.6.a -lz -ldl -lm"
+	strip $(BUILD)/static/huepnr
+
 test: $(BUILD)/huepnr
 	./test/run.sh $(BUILD)/huepnr
 
@@ -29,4 +34,4 @@ clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d)
-.PHONY: test clean
+.PHONY: test clean static

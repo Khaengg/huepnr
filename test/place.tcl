@@ -10,6 +10,17 @@ pdk_floorplan
 lassign [core_area] a b c d
 pdk_power_grid [expr {$c - $a}] [expr {$d - $b}]
 same "power grid problems" [expr {[check_power_grid -net VDD] + [check_power_grid -net VSS]}] 0
+# This core is a little too narrow for the last strap.
+write_def [scratch grid.def]
+set straps 0
+foreach {all layer w x y} [regexp -all -inline {NEW (met[45]) (\d+) \+ SHAPE STRIPE \( (\d+) (\d+) \) \( [*\d]} [text_of [scratch grid.def]]] {
+  set at [expr {($layer eq "met4" ? $x : $y) / 1000.0}]
+  set half [expr {$w / 2000.0}]
+  lassign [expr {$layer eq "met4" ? [list $a $c] : [list $b $d]}] low high
+  check "$layer strap at $at inside $low to $high" [expr {$at - $half > $low - 1e-6 && $at + $half < $high + 1e-6}]
+  incr straps
+}
+check "number of straps: $straps" [expr {$straps >= 8}]
 global_placement -place_ios -hor_layers $pdk(io_hor) -ver_layers $pdk(io_ver) -timing_driven
 estimate_parasitics -placement
 detailed_placement

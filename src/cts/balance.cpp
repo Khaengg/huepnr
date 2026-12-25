@@ -1,5 +1,5 @@
-// Timing and fine balancing of a clock tree before its buffers go into the design. The delays follow
-// the timing engine: effective capacitance for the buffers, a ramp through one pole for the wires.
+// Timing and fine balancing of a clock tree before its buffers go into the design. Buffers and wires
+// have the same delay model as in the timing engine.
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -77,7 +77,7 @@ double ClockTree::sourceDelay(int net, const PiLoad& w, double out[2]) const {
   if (!lc || p < 0) return 0;
   const double in[2] = {s, s};
   if (di >= 0) return drive(*lc, p, w, in, out);
-  const double d = drive(*lc, p, {w.c, w.c, 0, 0}, in, out);
+  const double d = drive(*lc, p, w, in, out);
   return d - drive(*lc, p, PiLoad(), in, none);
 }
 

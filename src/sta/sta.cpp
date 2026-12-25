@@ -647,33 +647,6 @@ void Sta::computeNet(int ci, int net) {
   nc.valid = true;
 }
 
-void Sta::gateDelay(const LibCell&, const LibArc& a, int rfOut, double inSlew, double load, double& delay, double& slew) const {
-  delay = a.delay[rfOut].eval(inSlew, load);
-  slew = a.slew[rfOut].empty() ? 0 : a.slew[rfOut].eval(inSlew, load);
-  if (slew < 0) slew = 0;
-}
-
-// Effective capacitance of a pi load seen by a ramp with 0-100% duration T.
-static double ceffOf(double c1, double r, double c2, double T) {
-  double tau = r * c2, tx = 0.5 * T;
-  if (tau <= 1e-3 * tx || c2 <= 0) return c1 + c2;
-  double x = tx / tau;
-  return c1 + c2 * (1 - (1 - std::exp(-x)) / x);
-}
-
-void Sta::gateDelay(const LibCell& lc, const LibArc& a, int rfOut, double inSlew, const PiLoad& w, double span, double& delay, double& slew) const {
-  double load = w.c;
-  if (w.r * w.c2 > 0)
-    for (int it = 0; it < 3; it++) {
-      gateDelay(lc, a, rfOut, inSlew, load, delay, slew);
-      const double next = ceffOf(w.c1, w.r, w.c2, std::max(slew * span, 1e-6));
-      const bool settled = std::fabs(next - load) < 1e-3 * load;
-      load = next;
-      if (settled) break;
-    }
-  gateDelay(lc, a, rfOut, inSlew, load, delay, slew);
-}
-
 double Sta::cellDelay(const LibCell& c, int outPort, double inSlew, double load, double* outSlew, int fromPort) const {
   double d = 0, s = 0;
   for (int ai : c.arcsTo[outPort]) {
@@ -762,7 +735,8 @@ void Sta::portDriver(int ci, int pin, double slew[2], double delay[2]) {
       for (int rf = 0; rf < 2; rf++) {
         if (a.delay[rf].empty()) continue;
         double d1, s1, d0, s0;
-        gateDelay(*lc, a, rf, pd->second.inSlew[rf], C.net[net].c[rf], d1, s1);
+        const auto& nc = C.net[net];
+        gateDelay(*lc, a, rf, pd->second.inSlew[rf], PiLoad{nc.c[rf], nc.c1[rf], nc.r[rf], nc.c2[rf]}, slewSpan(ci), d1, s1);
         gateDelay(*lc, a, rf, pd->second.inSlew[rf], 0, d0, s0);
         delay[rf] = std::max(delay[rf], d1 - d0);
         slew[rf] = std::max(slew[rf], s1);

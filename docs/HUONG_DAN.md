@@ -44,9 +44,9 @@ SRAM, chỉ có trên Nangate45).
 Sau mỗi bước flow in một dòng tóm tắt như sau:
 
 ```
-placed                   setup WNS   -0.021 TNS     -0.021   hold WNS    0.458 TNS    0.000   area 2765 um2
-after clock tree         setup WNS   -0.040 TNS     -0.040   hold WNS    0.458 TNS    0.000   area 2818 um2
-repaired                 setup WNS    0.015 TNS      0.000   hold WNS    0.450 TNS    0.000   area 2816 um2
+placed                   setup WNS   -0.009 TNS     -0.009   hold WNS    0.459 TNS    0.000   area 2719 um2
+after clock tree         setup WNS   -0.025 TNS     -0.025   hold WNS    0.450 TNS    0.000   area 2783 um2
+repaired                 setup WNS   -0.006 TNS     -0.006   hold WNS    0.449 TNS    0.000   area 2779 um2
 ```
 
 - **WNS** ở đây là slack xấu nhất, có thể dương. Dương hoặc bằng 0 là đạt.
@@ -138,7 +138,92 @@ layout), Object và Report. Bên trái bật tắt lớp, clock tree và chọn 
 
 Mỗi bài đổi một thứ rồi so kết quả. Hãy đoán trước, chạy sau, rồi giải thích chỗ đoán sai.
 
-<!-- exercises -->
+**Bài 1. Utilization cao hơn thì dây ngắn lại hay dài ra?**
+
+```bash
+for u in 45 60 75 85; do build/huepnr -exit flow/flow.tcl sky130hd cordic utilization=$u out=/tmp/u$u > /tmp/u$u.log; done
+grep "HPWL\|overflow\|detailed route:" /tmp/u*.log
+```
+
+<details><summary>Số đo và giải thích</summary>
+
+| utilization | die (µm) | HPWL sau global placement (mm) | dây thật (mm) | dây thật / HPWL | overflow |
+|--:|---|--:|--:|--:|--:|
+| 45 | 374 x 375 | 111.0 | 132.6 | 1.19 | 3 |
+| 60 | 324 x 326 | 102.6 | 123.8 | 1.21 | 3 |
+| 75 | 291 x 293 | 95.7 | 121.9 | 1.27 | 15 |
+| 85 | 273 x 274 | 91.7 | 127.6 | 1.39 | 55 |
+
+Die nhỏ lại thì các cell gần nhau hơn, nên HPWL giảm đều. Nhưng HPWL chỉ là khoảng cách, không biết chỗ nào
+hết track. Từ 75 lên 85, router phải đi vòng nên dây thật dài ra dù HPWL vẫn giảm. Vì vậy nhìn mỗi HPWL thì
+chưa biết thiết kế có dễ đi dây không, phải nhìn thêm overflow.
+
+</details>
+
+**Bài 2. Siết chu kỳ clock bớt 0.4 ns thì WNS xấu đi bao nhiêu?**
+
+Chép `examples/gcd/sky130hd.sdc` ra file khác, đổi dòng `set period` thành 2.6, 2.2, 1.8 rồi chạy với `sdc=`:
+
+```bash
+sed 's/^set period.*/set period 2.6/' examples/gcd/sky130hd.sdc > /tmp/p26.sdc
+build/huepnr -exit flow/flow.tcl sky130hd gcd sdc=/tmp/p26.sdc out=/tmp/p26
+```
+
+<details><summary>Số đo và giải thích</summary>
+
+| chu kỳ (ns) | WNS cuối (ns) | chu kỳ trừ WNS (ns) | diện tích cell (µm²) | công suất ước lượng (mW) |
+|--:|--:|--:|--:|--:|
+| 3.0 | 0.026 | 2.97 | 2879 | 1.78 |
+| 2.6 | -0.242 | 2.84 | 3133 | 2.21 |
+| 2.2 | -0.614 | 2.81 | 3082 | 2.56 |
+| 1.8 | -1.004 | 2.80 | 3213 | 3.27 |
+
+"Chu kỳ trừ WNS" là chu kỳ nhỏ nhất mà mạch chạy được. Nó dừng ở khoảng 2.8 ns: tới đó phần mềm đã làm hết
+cách, siết thêm bao nhiêu thì WNS xấu đi gần bấy nhiêu. Muốn nhanh hơn nữa thì phải sửa RTL hoặc tổng hợp
+lại. Diện tích tăng thêm khoảng 12% và công suất gần gấp đôi mà tốc độ hầu như không đổi, nên đặt constraint
+không thể đạt là lãng phí.
+
+</details>
+
+**Bài 3. Hold uncertainty lớn thì tốn gì?**
+
+Thêm `set_clock_uncertainty -hold 0.5 [get_clocks clk]` vào cuối SDC của `uart`, thử 0.2, 0.5, 0.8.
+
+<details><summary>Số đo và giải thích</summary>
+
+| hold uncertainty (ns) | hold WNS trước khi sửa | buffer thêm vào | diện tích cell (µm²) | setup WNS cuối |
+|--:|--:|--:|--:|--:|
+| 0.2 | 0.268 | 0 | 4379 | 0.266 |
+| 0.5 | -0.032 | 25 | 4473 | 0.236 |
+| 0.8 | -0.332 | 79 | 5119 | 0.036 |
+
+Hold sửa bằng cách làm chậm đường dữ liệu. Buffer chèn vào vừa tốn diện tích (+17% ở dòng cuối) vừa ăn vào
+slack setup của những đường đi qua đúng endpoint đó. Vì vậy uncertainty phải có lý do, không đặt lớn "cho chắc".
+
+</details>
+
+**Bài 4. Timing-driven placement được gì, mất gì?**
+
+```bash
+build/huepnr -exit flow/flow.tcl sky130hd riscv32i timing_driven=0 out=/tmp/td0
+build/huepnr -exit flow/flow.tcl sky130hd riscv32i timing_driven=1 out=/tmp/td1
+```
+
+<details><summary>Số đo và giải thích</summary>
+
+| timing_driven | HPWL sau global placement (mm) | WNS lúc đó | TNS lúc đó | WNS cuối | diện tích cell cuối (µm²) |
+|--:|--:|--:|--:|--:|--:|
+| 1 | 246.4 | -3.624 | -1518 | 0.068 | 66819 |
+| 0 | 211.6 | -4.654 | -2521 | 0.060 | 67586 |
+
+Placer kéo các cell trên đường xấu lại gần nhau, nên những net khác dài ra: tổng dây tăng 16%, đổi lại WNS
+tốt hơn 1 ns trước khi sửa. Cuối cùng cả hai đều đạt vì bước sửa timing bù được phần thua, chỉ tốn hơn 1%
+diện tích. Trên mẫu này lợi ích nhỏ. Đừng tin một tùy chọn "timing-driven" là luôn tốt hơn, hãy đo.
+
+</details>
+
+**Bài 5. Cộng tay một đường timing.** Mở `timing.rpt` của `gcd`, lấy đường setup xấu nhất rồi tự cộng: delay
+từng stage, clock latency hai phía, uncertainty, setup time của flop. Ra đúng slack trong report là hiểu bài.
 
 ## 8. Giới hạn
 

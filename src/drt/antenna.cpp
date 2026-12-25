@@ -78,7 +78,7 @@ struct Piece {
   int pin;     // index of the pin or -1
 };
 
-void checkNet(const Db& db, int net, std::vector<AntennaViolation>& out) {
+void checkNet(const Db& db, int net, double margin, std::vector<AntennaViolation>& out) {
   const Net& N = db.nets[net];
   const Tech& T = db.tech;
   if (N.wires.empty() && N.vias.empty()) return;
@@ -140,7 +140,7 @@ void checkNet(const Db& db, int net, std::vector<AntennaViolation>& out) {
       auto it = sum.find(root);
       if (it == sum.end() || it->second.first <= 0) return;
       double lim = limitFor(T.layers[layer], it->second.second), ratio = a / it->second.first;
-      if (lim <= 0 || ratio <= lim) return;
+      if (lim <= 0 || ratio <= lim * (1 - margin)) return;
       AntennaViolation x;
       x.net = net;
       x.layer = layer;
@@ -171,11 +171,11 @@ void checkNet(const Db& db, int net, std::vector<AntennaViolation>& out) {
 
 }  // namespace
 
-std::vector<AntennaViolation> checkAntennas(const Db& db, const std::vector<int>* nets) {
+std::vector<AntennaViolation> checkAntennas(const Db& db, const std::vector<int>* nets, double margin) {
   std::vector<int> all;
   if (!nets) { for (size_t n = 0; n < db.nets.size(); n++) if (!db.nets[n].dead && !isPG(db.nets[n].use)) all.push_back((int)n); nets = &all; }
   std::vector<std::vector<AntennaViolation>> part(nets->size());
-  parallelDynamic((int)nets->size(), [&](int i, int) { checkNet(db, (*nets)[i], part[i]); }, 32);
+  parallelDynamic((int)nets->size(), [&](int i, int) { checkNet(db, (*nets)[i], margin, part[i]); }, 32);
   std::vector<AntennaViolation> v;
   for (auto& p : part) for (auto& x : p) v.push_back(std::move(x));
   return v;
@@ -251,8 +251,13 @@ class Gaps {
 
 int repairAntennas(Db& db, const AntennaOptions& o) {
   Timer tm;
-  auto v = checkAntennas(db);
-  if (v.empty()) { info("ANT", 3, "no antenna violations"); return 0; }
+  auto v = checkAntennas(db, nullptr, o.margin);
+  const std::string margin = o.margin > 0 ? strf(" with %g%% margin", 100 * o.margin) : "";
+  if (v.empty()) {
+    info("ANT", 3, "no antenna violations%s", margin.c_str());
+    metric("antenna_violations", 0);
+    return 0;
+  }
   const int first = (int)v.size();
   const Macro& M = db.macros[o.diode];
   const int far = o.maxDistance > 0 ? o.maxDistance : 15 * db.rowHeight();
@@ -308,16 +313,17 @@ int repairAntennas(Db& db, const AntennaOptions& o) {
     ro.nets.assign(nets.begin(), nets.end());
     ro.verbose = false;
     detailedRoute(db, ro);
-    v = checkAntennas(db);
+    v = checkAntennas(db, nullptr, o.margin);
     out("  round %d: %d diodes, %d nets rerouted, %d antenna violations left", it + 1, added, (int)ro.nets.size(), (int)v.size());
   }
   if (!fill.empty()) placeFillers(db, std::vector<int>(fill.begin(), fill.end()), "FILLER_");
   db.placeRev++;
   if (noRoom) warn("ANT", 4, "%d gates have no free place for a diode close by", noRoom);
-  info("ANT", 5, "repair_antennas: %d violations, inserted %d diodes, %d violations left, %.1fs", first, diodes, (int)v.size(), tm.sec());
+  const int left = o.margin > 0 ? (int)checkAntennas(db).size() : (int)v.size();
+  info("ANT", 5, "repair_antennas: %d violations%s, inserted %d diodes, %d violations left, %.1fs", first, margin.c_str(), diodes, left, tm.sec());
   metric("antenna_diodes", diodes);
-  metric("antenna_violations", (double)v.size());
-  return (int)v.size();
+  metric("antenna_violations", left);
+  return left;
 }
 
 }  // namespace hue

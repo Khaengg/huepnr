@@ -19,3 +19,7 @@ read_sdc $here/routed_ocv.sdc
 slacks $here/routed_ocv.txt
 read_spef $here/routed.spef
 slacks $here/routed_spef.txt
+# The same with a second, slower and more exact calculator. It wants the wires read again.
+set_delay_calculator arnoldi
+read_spef $here/routed.spef
+slacks $here/routed_arnoldi.txt

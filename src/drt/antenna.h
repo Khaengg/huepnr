@@ -20,8 +20,8 @@ struct AntennaViolation {
   std::vector<int> pins;      // gates of the piece
 };
 
-// nets: only these when given.
-std::vector<AntennaViolation> checkAntennas(const Db& db, const std::vector<int>* nets = nullptr);
+// nets: only these when given. margin: share of the limits to stay clear of, 0.05 = 5%.
+std::vector<AntennaViolation> checkAntennas(const Db& db, const std::vector<int>* nets = nullptr, double margin = 0);
 void writeAntennaReport(const Db& db, const std::vector<AntennaViolation>& v, const std::string& file);
 
 struct AntennaOptions {
@@ -29,6 +29,7 @@ struct AntennaOptions {
   int term = -1;        // its pin
   int iterations = 5;
   int maxDistance = 0;  // dbu between the gate and its diode, 0 = 15 rows
+  double margin = 0;    // share of the limits to stay clear of
   DrtOptions route;
 };
 
