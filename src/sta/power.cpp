@@ -1,0 +1,148 @@
+// Vectorless power estimate: toggle rates are propagated through the cell functions.
+#include <cmath>
+
+#include "sta/sta.h"
+#include "util/log.h"
+
+namespace hue {
+
+Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
+  update();
+  Corner& C = corners[0];
+  const Library& L = *C.libs[0];
+  double vdd = L.voltage > 0 ? L.voltage : 1;
+  size_t N = db.pins.size();
+  // Toggles per ns and probability of a logic one.
+  std::vector<float> act(N, 0), prob(N, 0.5f);
+  auto clkPeriodAt = [&](int pin) {
+    double p = 0;
+    for (auto& a : C.arr[pin]) if (tags_[a.tag].clkEdge >= 0) { double q = sdc.clocks[tags_[a.tag].clkEdge / 2].period; if (q > 0 && (p == 0 || q < p)) p = q; }
+    return p;
+  };
+  double fast = 0;
+  for (auto& c : sdc.clocks) if (!c.dead && c.period > 0 && (fast == 0 || c.period < fast)) fast = c.period;
+  if (fast == 0) fast = 10;
+  if (perInst) perInst->assign(db.insts.size(), 0);
+  PowerReport R;
+  // Two sweeps: register outputs follow their data pins in the second one.
+  for (int sweep = 0; sweep < 3; sweep++) {
+    for (int p : order_) {
+      const Pin& P = db.pins[p];
+      if (constVal_[p] != 2) { act[p] = 0; prob[p] = constVal_[p]; continue; }
+      if (!db.isDriver(p)) {
+        int d = P.net >= 0 ? db.netDriver(P.net) : -1;
+        if (d >= 0) { act[p] = act[d]; prob[p] = prob[d]; }
+        continue;
+      }
+      if (P.inst < 0) {
+        bool ck = clkAtPin_.count(p) > 0;
+        double per = ck ? sdc.clocks[clkAtPin_[p][0]].period : clkPeriodAt(p);
+        if (per <= 0) per = fast;
+        act[p] = (float)(ck ? 2 / per : defaultActivity / per);
+        continue;
+      }
+      const LibCell* lc = cell(P.inst);
+      int pt = lc ? portOfPin(p) : -1;
+      if (pt < 0) continue;
+      if (lc->isICG) {
+        // The gated clock runs when the enable is high.
+        double ckAct = 0, en = 0.5;
+        for (size_t j = 0; j < lc->ports.size(); j++) {
+          int x = pinOfPort(P.inst, (int)j);
+          if (x < 0) continue;
+          if (lc->ports[j].clockGateClock || lc->ports[j].isClock) ckAct = act[x];
+          else if (lc->ports[j].clockGateEnable) en = prob[x];
+        }
+        act[p] = (float)(ckAct * en);
+        continue;
+      }
+      if (lc->isSeq() || lc->isMacro) {
+        double per = 0, dAct = -1;
+        for (int x : db.insts[P.inst].pins) {
+          if (isRegClk(x)) { double q = clkPeriodAt(x); if (q > 0) per = q; }
+          else if (const LibPort* lp = port(x)) if (lp->dir == PinDir::INPUT && !lp->isPG && lp->name == "D") { dAct = act[x]; prob[p] = prob[x]; }
+        }
+        if (per <= 0) per = fast;
+        double lim = 1.0 / per;  // a register toggles at most once per cycle
+        act[p] = (float)(sweep == 0 || dAct < 0 ? defaultActivity / per : std::min(dAct, lim * 0.5));
+        continue;
+      }
+      const LibFunc& f = lc->ports[pt].func;
+      if (f.empty()) { act[p] = (float)(defaultActivity / fast); continue; }
+      std::vector<int> in;
+      f.vars(in);
+      if (in.size() > 8) { act[p] = (float)(defaultActivity / fast); continue; }
+      // Boolean difference with independent inputs.
+      std::vector<int8_t> v(lc->ports.size(), 2);
+      std::vector<double> pi(in.size()), ai(in.size());
+      for (size_t k = 0; k < in.size(); k++) { int x = pinOfPort(P.inst, in[k]); pi[k] = x >= 0 ? prob[x] : 0.5; ai[k] = x >= 0 ? act[x] : 0; }
+      double p1 = 0, tog = 0;
+      std::vector<double> diff(in.size(), 0);
+      for (int m = 0; m < (1 << in.size()); m++) {
+        double w = 1;
+        for (size_t k = 0; k < in.size(); k++) { bool b = m >> k & 1; v[in[k]] = b; w *= b ? pi[k] : 1 - pi[k]; }
+        int y = f.eval(v);
+        if (y == 1) p1 += w;
+        for (size_t k = 0; k < in.size(); k++) {
+          if (m >> k & 1) continue;
+          v[in[k]] = 1;
+          int z = f.eval(v);
+          v[in[k]] = 0;
+          if (z != y) diff[k] += pi[k] < 1 ? w / (1 - pi[k]) : 0;
+        }
+      }
+      for (size_t k = 0; k < in.size(); k++) tog += ai[k] * diff[k];
+      prob[p] = (float)p1;
+      act[p] = (float)tog;
+    }
+  }
+  for (size_t i = 0; i < db.insts.size(); i++) {
+    if (db.insts[i].dead) continue;
+    const LibCell* lc = cell((int)i);
+    if (!lc) continue;
+    double sw = 0, in = 0;
+    bool clkCell = false;
+    for (size_t t = 0; t < lc->ports.size(); t++) {
+      int p = pinOfPort((int)i, (int)t);
+      if (p < 0 || db.pins[p].net < 0 || lc->ports[t].isPG) continue;
+      if (lc->ports[t].dir == PinDir::OUTPUT) {
+        double c = 0.5 * (C.net[db.pins[p].net].c[0] + C.net[db.pins[p].net].c[1]);
+        sw += 0.5 * c * vdd * vdd * act[p];  // pF * V^2 / ns = mW
+        for (auto& a : C.arr[p]) clkCell |= tags_[a.tag].isClk;
+      }
+    }
+    // Internal power: average the related-pin tables of a port.
+    std::unordered_map<int, std::pair<double, int>> perPort;
+    for (auto& pw : lc->power) {
+      int p = pinOfPort((int)i, pw.port);
+      if (p < 0 || db.pins[p].net < 0) continue;
+      int rel = pw.related >= 0 ? pinOfPort((int)i, pw.related) : -1;
+      double s = lc->ports[pw.port].dir == PinDir::OUTPUT ? (rel >= 0 ? C.slew[rel][MAX][0] : 0.05) : C.slew[p][MAX][0];
+      double load = lc->ports[pw.port].dir == PinDir::OUTPUT ? C.net[db.pins[p].net].c[0] : 0;
+      double e = 0;
+      int k = 0;
+      for (int rf = 0; rf < 2; rf++) if (!pw.e[rf].empty()) { e += pw.e[rf].eval(s, load); k++; }
+      if (!k) continue;
+      auto& q = perPort[pw.port];
+      q.first += e / k;
+      q.second++;
+    }
+    for (auto& q : perPort) in += q.second.first / q.second.second * act[pinOfPort((int)i, q.first)];
+    double lk = lc->leakage;
+    Power* g = lc->isMacro ? &R.macro : clkCell ? &R.clock : lc->isSeq() ? &R.seq : &R.comb;
+    for (Power* x : {g, &R.total}) { x->internal += in; x->switching += sw; x->leakage += lk; }
+    if (perInst) (*perInst)[i] = in + sw + lk;
+  }
+  // Switching power of nets driven by input ports.
+  for (auto& P : db.ports) {
+    if (P.dead || P.dir != PinDir::INPUT || isPG(P.use)) continue;
+    int n = db.pins[P.pin].net;
+    if (n < 0) continue;
+    double c = 0.5 * (C.net[n].c[0] + C.net[n].c[1]), w = 0.5 * c * vdd * vdd * act[P.pin];
+    (clkAtPin_.count(P.pin) ? R.clock : R.comb).switching += w;
+    R.total.switching += w;
+  }
+  return R;
+}
+
+}  // namespace hue
