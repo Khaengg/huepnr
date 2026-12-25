@@ -6,6 +6,7 @@
 
 #include "db/db.h"
 #include "grt/grt.h"
+#include "rsz/rsz.h"
 #include "sta/sta.h"
 
 struct Tcl_Interp;
@@ -17,9 +18,10 @@ struct App {
   Db db;
   Sta sta;
   GlobalRouter grt;
+  Resizer rsz;
   Tcl_Interp* tcl = nullptr;
   std::string scriptDir;
-  App() : sta(db), grt(db) {}
+  App() : sta(db), grt(db), rsz(db, sta) {}
 };
 App& app();
 
@@ -83,6 +85,7 @@ void registerSdc();
 void registerSta();
 void registerPhys();
 void registerRoute();
+void registerOpt();
 
 // Layers and adjustments set by the user for global routing.
 GrtOptions& grtOptions();

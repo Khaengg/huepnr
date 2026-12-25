@@ -129,6 +129,9 @@ class Sta {
   void invalidate();                 // constraints or everything changed
   void netChanged(int net);          // parasitics changed
   void instResized(int inst, int oldMacro);  // same topology, other master
+  // After local edits: nets whose pins changed and cells that were added or deleted. Handles
+  // buffers, inverters and tie cells; anything that touches registers or clocks needs invalidate().
+  void netlistEdited(const std::vector<int>& nets, const std::vector<int>& insts);
   void update();                     // arrivals and endpoint slacks
   void updateRequired();             // slack at every pin
   uint64_t rev() const { return rev_; }
@@ -150,7 +153,7 @@ class Sta {
   double clockArrival(int pin, int mm = MAX, int corner = 0);  // latency at a register clock pin
   bool isRegClk(int pin) const;      // clock pin of a sequential cell
   const std::vector<int>& endpoints() const { return endpoints_; }
-  const std::vector<int>& levelOrder() const { return order_; }
+  const std::vector<int>& levelOrder() { refreshOrder(); return order_; }
   int level(int pin) const { return level_[pin]; }
   double slewLimit(int pin, int corner = 0) const;
   double capLimit(int pin, int corner = 0) const;
@@ -201,6 +204,7 @@ class Sta {
   };
 
   void buildGraph();
+  void refreshOrder();
   void fullPropagate(int c);
   void incrementalPropagate();
   void computePin(int c, int pin);
@@ -235,6 +239,8 @@ class Sta {
   std::vector<int> order_;               // pins by level
   std::vector<int> level_;
   std::vector<int> levelStart_;
+  int maxLevel_ = 0;
+  bool orderDirty_ = false;
   std::vector<int> arcBase_;             // per inst
   std::vector<char> isEnd_, isSrc_, thruFlag_;
   std::vector<int> endpoints_;

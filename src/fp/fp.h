@@ -86,6 +86,10 @@ struct Pdn {
 };
 int powerNet(Db& db, const std::string& name, Use use);
 void globalConnect(Db& db, const Pdn& p);
+// Hooks up the supply pins of cells that were added after the power grid. Without rules it follows
+// what the other cells do.
+void connectNewCells(Db& db, const Pdn& p);
+Pdn& pdn();  // the settings of this session
 void generatePdn(Db& db, const Pdn& p);
 // Shorts, opens and unreached followpins of the power nets. Returns the number of problems.
 int checkPowerGrid(Db& db, bool verbose);

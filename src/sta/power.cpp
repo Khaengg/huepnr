@@ -26,7 +26,7 @@ Sta::PowerReport Sta::computePower(std::vector<double>* perInst) {
   PowerReport R;
   // Two sweeps: register outputs follow their data pins in the second one.
   for (int sweep = 0; sweep < 3; sweep++) {
-    for (int p : order_) {
+    for (int p : levelOrder()) {
       const Pin& P = db.pins[p];
       if (constVal_[p] != 2) { act[p] = 0; prob[p] = constVal_[p]; continue; }
       if (!db.isDriver(p)) {

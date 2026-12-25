@@ -46,6 +46,32 @@ void globalConnect(Db& db, const Pdn& p) {
   info("PDN", 2, "connected %d power and ground pins", n);
 }
 
+Pdn& pdn() { static Pdn p; return p; }
+
+void connectNewCells(Db& db, const Pdn& p) {
+  std::map<std::string, int> net;  // terminal name -> supply net
+  std::vector<int> open;
+  for (size_t i = 0; i < db.insts.size(); i++) {
+    const Inst& I = db.insts[i];
+    if (I.dead) continue;
+    const Macro& m = db.mac(I);
+    for (size_t t = 0; t < m.terms.size(); t++) {
+      if (!isPG(m.terms[t].use)) continue;
+      int n = db.pins[I.pins[t]].net;
+      if (n < 0) open.push_back(I.pins[t]);
+      else net.emplace(m.terms[t].name, n);
+    }
+  }
+  for (int q : open) {
+    const Inst& I = db.insts[db.pins[q].inst];
+    const std::string& t = db.mac(I).terms[db.pins[q].term].name;
+    int n = -1;
+    for (auto& g : p.gc) if (std::regex_search(t, g.pin) && std::regex_search(I.name, g.inst)) { n = g.net; break; }
+    if (n < 0) { auto it = net.find(t); if (it != net.end()) n = it->second; }
+    if (n >= 0) db.pins[q].net = n;
+  }
+}
+
 namespace {
 
 int snap(int v, int g) { return g <= 1 ? v : (int)std::lround((double)v / g) * g; }

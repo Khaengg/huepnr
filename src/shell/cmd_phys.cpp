@@ -12,7 +12,6 @@ namespace hue {
 
 static Db& db() { return app().db; }
 static Sta& sta() { return app().sta; }
-static Pdn& pdn() { static Pdn p; return p; }
 static PinOptions& pinOpt() { static PinOptions o; return o; }
 
 static int um(double v) { return db().toDbu(v); }

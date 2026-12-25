@@ -228,6 +228,75 @@ void Sta::propagateConstants() {
   }
 }
 
+void Sta::refreshOrder() {
+  if (!orderDirty_) return;
+  orderDirty_ = false;
+  size_t N = level_.size();
+  maxLevel_ = 0;
+  for (size_t p = 0; p < N; p++) maxLevel_ = std::max(maxLevel_, level_[p]);
+  levelStart_.assign(maxLevel_ + 2, 0);
+  for (size_t p = 0; p < N; p++) if (level_[p] >= 0) levelStart_[level_[p] + 1]++;
+  for (int l = 0; l <= maxLevel_; l++) levelStart_[l + 1] += levelStart_[l];
+  order_.assign(levelStart_[maxLevel_ + 1], 0);
+  std::vector<int> pos(levelStart_.begin(), levelStart_.end());
+  for (size_t p = 0; p < N; p++) if (level_[p] >= 0) order_[pos[level_[p]]++] = (int)p;
+}
+
+void Sta::netlistEdited(const std::vector<int>& nets, const std::vector<int>& insts) {
+  if (graphRev_ == ~0ull || full_) return;  // the next update starts from scratch anyway
+  bindMacros();
+  size_t N = db.pins.size();
+  if (level_.size() < N) {
+    level_.resize(N, -1);
+    isEnd_.resize(N, 0); isSrc_.resize(N, 0); thruFlag_.resize(N, 0);
+    constVal_.resize(N, 2);
+    epSlack_.resize(N, {kUnset, kUnset});
+    epCorner_.resize(N, {0, 0});
+    std::array<std::array<float, 2>, 2> z{};
+    for (auto& c : corners) {
+      c.slew.resize(N, z); c.wireDelay.resize(N, z); c.arr.resize(N); c.elmore.resize(N, {0, 0}); c.idealClk.resize(N, 0);
+    }
+  }
+  for (auto& c : corners) if (c.net.size() < db.nets.size()) c.net.resize(db.nets.size());
+  arcBase_.resize(db.insts.size(), 0);
+  for (int i : insts) {
+    const LibCell* lc = db.insts[i].dead ? nullptr : cell(i);
+    if (lc) {
+      arcBase_[i] = (int)corners[0].arcD.size();
+      for (auto& c : corners) c.arcD.resize(c.arcD.size() + lc->arcs.size());
+    }
+    for (int p : db.insts[i].pins) {
+      if (!lc) { level_[p] = -1; for (auto& c : corners) c.arr[p].clear(); } else dirtyPins_.push_back(p);
+    }
+  }
+  // Raise levels behind the edit; they never need to go down.
+  std::vector<int> wl;
+  auto raise = [&](int p, int l) { if (level_[p] < l) { level_[p] = l; maxLevel_ = std::max(maxLevel_, l); wl.push_back(p); } };
+  for (int i : insts) if (!db.insts[i].dead) for (int p : db.insts[i].pins) raise(p, 0);
+  for (int n : nets) {
+    if (db.nets[n].dead) continue;
+    par.invalidate(n);
+    dirtyNets_.push_back(n);
+    for (int p : db.nets[n].pins) if (db.isDriver(p)) wl.push_back(p);
+  }
+  while (!wl.empty()) {
+    int p = wl.back();
+    wl.pop_back();
+    const Pin& P = db.pins[p];
+    if (db.isDriver(p)) {
+      if (P.net >= 0 && !db.isPGNet(P.net)) for (int w : db.nets[P.net].pins) if (!db.isDriver(w)) raise(w, level_[p] + 1);
+    } else if (P.inst >= 0) {
+      const LibCell* lc = cell(P.inst);
+      int pt = lc ? portOfPin(p) : -1;
+      if (pt >= 0) for (int ai : lc->arcsFrom[pt]) if (arcEnabled(P.inst, *lc, lc->arcs[ai])) raise(pinOfPort(P.inst, lc->arcs[ai].to), level_[p] + 1);
+    }
+  }
+  orderDirty_ = true;
+  graphRev_ = db.netlistRev;
+  reqValid_ = false;
+  rev_++;
+}
+
 void Sta::buildGraph() {
   bindMacros();
   size_t N = db.pins.size();
@@ -324,14 +393,8 @@ void Sta::buildGraph() {
     q.push_back(pick);
   }
   if (loops) warn("STA", 3, "%d combinational loop(s) were cut", loops);
-  int maxL = 0;
-  for (size_t p = 0; p < N; p++) maxL = std::max(maxL, level_[p]);
-  levelStart_.assign(maxL + 2, 0);
-  for (size_t p = 0; p < N; p++) if (level_[p] >= 0) levelStart_[level_[p] + 1]++;
-  for (int l = 0; l <= maxL; l++) levelStart_[l + 1] += levelStart_[l];
-  order_.assign(levelStart_[maxL + 1], 0);
-  std::vector<int> pos(levelStart_.begin(), levelStart_.end());
-  for (size_t p = 0; p < N; p++) if (level_[p] >= 0) order_[pos[level_[p]]++] = (int)p;
+  orderDirty_ = true;
+  refreshOrder();
 
   // Endpoints.
   endpoints_.clear();
@@ -847,6 +910,7 @@ void Sta::computePin(int ci, int pin) {
 }
 
 void Sta::fullPropagate(int ci) {
+  refreshOrder();
   Corner& C = corners[ci];
   // Build the RC trees first; par.tree() is not thread safe across resizes.
   if (!db.nets.empty()) par.tree(0);
@@ -891,7 +955,7 @@ void Sta::incrementalPropagate() {
   dirtyNets_.erase(std::unique(dirtyNets_.begin(), dirtyNets_.end()), dirtyNets_.end());
   for (size_t ci = 0; ci < corners.size(); ci++) {
     Corner& C = corners[ci];
-    std::vector<std::vector<int>> bucket(levelStart_.size());
+    std::vector<std::vector<int>> bucket(maxLevel_ + 2);
     std::vector<char> in(db.pins.size(), 0);
     auto push = [&](int p) { if (level_[p] >= 0 && !in[p]) { in[p] = 1; bucket[level_[p]].push_back(p); } };
     for (int n : dirtyNets_) {
@@ -1290,6 +1354,7 @@ void Sta::requiredCorner(int ci) {
 void Sta::updateRequired() {
   update();
   if (reqValid_) return;
+  refreshOrder();
   for (size_t c = 0; c < corners.size(); c++) requiredCorner((int)c);
   reqValid_ = true;
 }
