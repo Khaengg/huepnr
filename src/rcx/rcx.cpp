@@ -180,11 +180,22 @@ void Extractor::extractNet(int net, RcTree& t, double& coupling, Stats& st) cons
   };
   auto link = [&](int a, int b, double r) { adj[a].push_back({b, r}); adj[b].push_back({a, r}); };
 
-  // Points where a wire may have to be cut: other wire ends and vias.
+  // Points where a wire may have to be cut: other wire ends, vias and crossings.
   std::map<std::pair<int, int>, std::vector<int>> onRow, onCol;  // (layer, y) -> x, (layer, x) -> y
   auto point = [&](int layer, Point p) { onRow[{layer, p.y}].push_back(p.x); onCol[{layer, p.x}].push_back(p.y); };
   for (auto& w : N.wires) { point(w.layer, w.a); point(w.layer, w.b); }
   for (auto& v : N.vias) { const ViaDef& d = T.vias[v.via]; point(d.bot, v.p); point(d.top, v.p); }
+  std::map<int, std::vector<const Wire*>> across[2];  // per layer, along x and along y
+  for (auto& w : N.wires) if (!(w.a == w.b)) across[w.a.x == w.b.x][w.layer].push_back(&w);
+  for (auto& l : across[1]) {
+    auto h = across[0].find(l.first);
+    if (h == across[0].end()) continue;
+    for (const Wire* v : l.second) for (const Wire* w : h->second) {
+      Point c(v->a.x, w->a.y);
+      if (c.x > std::min(w->a.x, w->b.x) && c.x < std::max(w->a.x, w->b.x) && c.y >= std::min(v->a.y, v->b.y) && c.y <= std::max(v->a.y, v->b.y)) point(l.first, c);
+      else if (c.x >= std::min(w->a.x, w->b.x) && c.x <= std::max(w->a.x, w->b.x) && c.y > std::min(v->a.y, v->b.y) && c.y < std::max(v->a.y, v->b.y)) point(l.first, c);
+    }
+  }
   // Wires that run over the metal of a pin are cut there, too.
   struct Contact { int pin, layer; Point p; };
   std::vector<Contact> contacts;

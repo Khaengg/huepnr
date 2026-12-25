@@ -23,15 +23,22 @@ set pdk(clock)      metal4-metal10
 set pdk(core_space) 1.0
 set pdk(utilization) 60
 
-proc pdk_floorplan {} {
-  global pdk
+proc pdk_tracks {} {
   make_tracks metal1 -x_offset 0.095 -x_pitch 0.19 -y_offset 0.07 -y_pitch 0.14
   make_tracks metal2 -x_offset 0.095 -x_pitch 0.19 -y_offset 0.07 -y_pitch 0.14
   make_tracks metal3 -x_offset 0.095 -x_pitch 0.19 -y_offset 0.07 -y_pitch 0.14
   foreach m {metal4 metal5 metal6} { make_tracks $m -x_offset 0.095 -x_pitch 0.28 -y_offset 0.07 -y_pitch 0.28 }
   foreach m {metal7 metal8}        { make_tracks $m -x_offset 0.095 -x_pitch 0.8  -y_offset 0.07 -y_pitch 0.8 }
   foreach m {metal9 metal10}       { make_tracks $m -x_offset 0.095 -x_pitch 1.6  -y_offset 0.07 -y_pitch 1.6 }
+}
+
+proc pdk_tapcells {} {
   tapcell -distance 120 -tapcell_master TAPCELL_X1 -endcap_master TAPCELL_X1
+}
+
+proc pdk_floorplan {} {
+  pdk_tracks
+  pdk_tapcells
 }
 
 # Rails on metal1, vertical straps on metal4, horizontal straps on metal7.

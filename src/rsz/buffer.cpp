@@ -70,7 +70,14 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
   std::vector<std::vector<int>> child(n);
   for (size_t v = 1; v < n; v++) child[par[v]].push_back((int)v);
 
-  const WireRc w = sta_.par.wireOf(net);
+  WireRc w = sta_.par.wireOf(net);
+  const double load0 = sta_.netCap(net);
+  if (sta_.par.mode != Parasitics::PLACEMENT) {
+    // The net has routes or an extraction: scale the wire model to its present load.
+    double have = load0, est = T.length() * um * w.c;
+    for (size_t i = 1; i < pin.size(); i++) have -= std::max(sta_.pinCap(pin[i], 0), sta_.pinCap(pin[i], 1));
+    if (est > 0 && have > 0) w.c *= std::max(0.7, std::min(3.0, have / est));
+  }
   const double span = sta_.slewSpan();
   const double slewScale = kSlew / span * 1.0;  // wire transition in library units per Elmore delay
   double slewMax = kUnset;
@@ -82,7 +89,6 @@ Resizer::Plan Resizer::plan(int net, Mode mode, const RszOptions& o, bool trySiz
 
   // Delay of the driver today, which the slacks of the sinks refer to.
   double inSlew = slewTyp_, now = 0;
-  double load0 = sta_.netCap(net);
   if (dc) {
     double s = portSlew;
     if (di >= 0) for (int ai : dc->arcsTo[dp]) { int f = sta_.pinOfPort(di, dc->arcs[ai].from); if (f >= 0 && !isCheckArc(dc->arcs[ai].type)) s = std::max(s, (double)sta_.pinSlew(f)); }

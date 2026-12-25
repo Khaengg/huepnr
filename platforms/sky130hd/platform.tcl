@@ -23,15 +23,22 @@ set pdk(clock)      met3-met5
 set pdk(core_space) 2.0
 set pdk(utilization) 45
 
-proc pdk_floorplan {} {
-  global pdk
+proc pdk_tracks {} {
   make_tracks li1  -x_offset 0.23 -x_pitch 0.46 -y_offset 0.17 -y_pitch 0.34
   make_tracks met1 -x_offset 0.17 -x_pitch 0.34 -y_offset 0.17 -y_pitch 0.34
   make_tracks met2 -x_offset 0.23 -x_pitch 0.46 -y_offset 0.23 -y_pitch 0.46
   make_tracks met3 -x_offset 0.34 -x_pitch 0.68 -y_offset 0.34 -y_pitch 0.68
   make_tracks met4 -x_offset 0.46 -x_pitch 0.92 -y_offset 0.46 -y_pitch 0.92
   make_tracks met5 -x_offset 1.70 -x_pitch 3.40 -y_offset 1.70 -y_pitch 3.40
+}
+
+proc pdk_tapcells {} {
   tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1
+}
+
+proc pdk_floorplan {} {
+  pdk_tracks
+  pdk_tapcells
 }
 
 # Rails on met1, vertical straps on met4, horizontal straps on met5.

@@ -100,6 +100,8 @@ array set cfg {
   slew_margin 10 cap_margin 10
   route_iterations 64 post_route_passes 3
   gds 1 pictures 1
+  lefs {} libs {} gds_files {}
+  macros {} macro_halo 2.0
 }
 set cfg(dir) [expr {[file isdirectory $design] ? [file normalize $design] : "$root/examples/$design"}]
 source $cfg(dir)/$pdk(name).tcl
@@ -112,8 +114,8 @@ if {![info exists cfg(out)]} { set cfg(out) results/$pdk(name)/[file tail $cfg(d
 file mkdir $cfg(out)
 puts "platform $pdk(name), design $cfg(top), results in $cfg(out)"
 
-foreach f $pdk(lefs) { read_lef $f }
-foreach f $pdk(libs) { read_liberty $f }
+foreach f [concat $pdk(lefs) $cfg(lefs)] { read_lef $f }
+foreach f [concat $pdk(libs) $cfg(libs)] { read_liberty $f }
 
 # A run that starts in the middle picks up the DEF of the stage before.
 if {$cfg(from) ne "floorplan"} {
@@ -133,8 +135,16 @@ stage floorplan {
   } else {
     initialize_floorplan -utilization $cfg(utilization) -aspect_ratio $cfg(aspect_ratio) -core_space $cfg(core_space) -site $pdk(site)
   }
-  pdk_floorplan
+  pdk_tracks
   lassign [core_area] lx ly hx hy
+  # Macros, with x and y from the lower left corner of the core.
+  foreach m $cfg(macros) {
+    lassign $m name x y orient
+    place_macro -macro_name $name -location [list [expr {$lx + $x}] [expr {$ly + $y}]] \
+      -orientation [expr {$orient eq "" ? "R0" : $orient}]
+  }
+  if {[llength $cfg(macros)]} { cut_rows -halo_width_x $cfg(macro_halo) -halo_width_y $cfg(macro_halo) }
+  pdk_tapcells
   pdk_power_grid [expr {$hx - $lx}] [expr {$hy - $ly}]
   insert_tiecells $pdk(tie_high)
   insert_tiecells $pdk(tie_low)
@@ -201,7 +211,7 @@ stage finish {
   write_def     $cfg(out)/final.def
   write_verilog $cfg(out)/final.v
   write_sdc     $cfg(out)/final.sdc
-  if {$cfg(gds)} { write_gds -layer_map $pdk(gds_map) -merge $pdk(gds) $cfg(out)/final.gds }
+  if {$cfg(gds)} { write_gds -layer_map $pdk(gds_map) -merge [concat $pdk(gds) $cfg(gds_files)] $cfg(out)/final.gds }
   redirect -file $cfg(out)/timing.rpt {
     report_timing_summary
     report_checks -path_delay max -fields {slew cap net} -digits 3

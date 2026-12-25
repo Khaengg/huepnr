@@ -15,6 +15,7 @@ class LefReader {
     while (!lx_.eof()) {
       std::string k = lx_.str();
       if (k == "UNITS") units();
+      else if (k == "USEMINSPACING") { std::string what = lx_.str(), v = lx_.str(); if (what == "OBS") t_.obsMinSpacing = v != "OFF"; lx_.expect(";"); }
       else if (k == "MANUFACTURINGGRID") { t_.mfgGrid = d(lx_.num()); lx_.expect(";"); }
       else if (k == "LAYER") layer();
       else if (k == "VIA") via();
@@ -442,8 +443,32 @@ class LefReader {
       for (auto& s : m.obs) s.r = s.r.shift(ox, oy);
     }
     for (size_t i = 0; i < m.terms.size(); i++) m.termIdx[m.terms[i].name] = (int)i;
+    openPins(m);
     nMacros++;
     db_.addMacro(std::move(m));
+  }
+
+  // An obstruction that touches a signal pin would make every wire to that pin a violation.
+  void openPins(Macro& m) {
+    for (auto& o : m.obs) {
+      std::vector<Rect> left = {o.r};
+      const Layer& L = t_.layers[o.layer];
+      if (L.isRouting()) for (auto& t : m.terms) {
+        if (isPG(t.use)) continue;
+        for (auto& s : t.shapes) {
+          if (s.layer != o.layer || !s.r.touches(o.r)) continue;
+          const Rect p = s.r.bloat(L.spacingFor(L.width, 0));
+          std::vector<Rect> next;
+          for (auto& r : left) {
+            const Rect c = r.intersect(p);
+            if (c.w() <= 0 || c.h() <= 0) { next.push_back(r); continue; }
+            for (const Rect& q : {Rect(r.lx, r.ly, r.hx, c.ly), Rect(r.lx, c.hy, r.hx, r.hy), Rect(r.lx, c.ly, c.lx, c.hy), Rect(c.hx, c.ly, r.hx, c.hy)}) if (q.w() > 0 && q.h() > 0) next.push_back(q);
+          }
+          left.swap(next);
+        }
+      }
+      for (auto& r : left) m.obsOpen.push_back({o.layer, r});
+    }
   }
 
   void pin(Macro& m) {

@@ -11,7 +11,8 @@ struct DShape {
   int net;       // -1: obstruction or unconnected metal
   uint8_t kind;  // DShape::FIXED ...
   int obj;       // instance for cell shapes, port index + 1000000000 for ports, otherwise -1
-  enum { FIXED = 0, WIRE = 1, VIA = 2, PATCH = 3 };
+  enum { FIXED = 0, WIRE = 1, VIA = 2, PATCH = 3, OBS = 4 };
+  int ruleWidth() const { return kind == OBS ? 0 : r.minDim(); }  // width for the spacing table
 };
 
 // Rectangles of one layer in square bins.

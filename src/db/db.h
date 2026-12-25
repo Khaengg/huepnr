@@ -118,6 +118,7 @@ struct Macro {
   bool symX = false, symY = false, symR90 = false;
   std::vector<MTerm> terms;
   std::vector<LShape> obs;
+  std::vector<LShape> obsOpen;  // the same without the room that wires need to reach pins next to it
   std::unordered_map<std::string, int> termIdx;
   bool fromLiberty = false;  // no physical view
   bool isCore() const { return cls == "CORE" || cls == "ENDCAP"; }
@@ -133,6 +134,7 @@ struct Macro {
 struct Tech {
   int dbu = 0;  // database units per micron
   int mfgGrid = 0;
+  bool obsMinSpacing = true;  // LEF USEMINSPACING OBS: wide obstructions ask for the smallest spacing only
   std::vector<Layer> layers;
   std::vector<int> routing;  // routing[level] -> layer index, routing[0] = -1
   std::vector<int> cuts;     // cuts[level] -> cut layer between routing level and level+1, or -1
@@ -315,7 +317,7 @@ class Db {
   int rowHeight() const;
   int siteWidth() const;
   const TrackGrid* prefTracks(int layer) const;  // tracks in the preferred direction
-  double coreArea() const;                       // rows area in dbu^2
+  double coreArea() const;                       // rows that no macro covers, in dbu^2
   bool hasPlacement() const;
   bool hasRoutes() const;
   void clearRoutes(bool keepGuides);

@@ -226,6 +226,8 @@ int fitVia(Db& db, int lowLevel, const Rect& low, const Rect& high, Point& at) {
   return g.makeVia(lowLevel, a);
 }
 
+namespace { int removeFloating(Db& db, int net, const std::vector<std::pair<int, Rect>>& pins); }
+
 void generatePdn(Db& db, const Pdn& P) {
   if (P.power < 0 || P.ground < 0) fail("PDN", 10, "set_voltage_domain has to name the power and ground nets");
   if (db.rows.empty()) fail("PDN", 11, "create the floorplan before the power grid");
@@ -364,6 +366,62 @@ void generatePdn(Db& db, const Pdn& P) {
     }
   }
 
+  // Rails between macros can miss every strap. Such a channel gets straps of its own, long enough to
+  // meet the layer above.
+  int channels = 0, narrow = 0;
+  for (auto& gr : P.grids) {
+    if (gr.macro) continue;
+    for (auto& s : gr.stripes) {
+      const Layer& L = T.layers[s.layer];
+      if (s.followpins || L.horizontal) continue;
+      int rail = -1, above = -1;
+      for (auto& c : gr.connects) {
+        const int b = T.layers[c.bot].level, t = T.layers[c.top].level;
+        if (t == L.level && std::any_of(gr.stripes.begin(), gr.stripes.end(), [&](const PdnStripe& q) { return q.followpins && T.layers[q.layer].level == b; })) rail = b;
+        if (b == L.level) above = t;
+      }
+      if (rail < 0) continue;
+      std::map<std::pair<int, int>, std::vector<Rect>> lone[2];  // x interval -> rails from bottom to top
+      for (int w = 0; w < 2; w++) {
+        for (auto& r : sh[w]) if (r.level == rail && r.kind == SKind::FOLLOWPIN && std::none_of(sh[w].begin(), sh[w].end(), [&](const Shape& q) { return q.level == L.level && q.r.lx >= r.r.lx && q.r.hx <= r.r.hx && q.r.ly <= r.r.ly && q.r.hy >= r.r.hy; })) lone[w][{r.r.lx, r.r.hx}].push_back(r.r);
+        for (auto& e : lone[w]) std::sort(e.second.begin(), e.second.end(), [](const Rect& a, const Rect& b) { return a.ly < b.ly; });
+      }
+      const int row = db.rowHeight(), sp = L.spacingFor(s.width, 1 << 28);
+      for (int w = 0; w < 2; w++) for (auto& e : lone[w]) {
+        const int x0 = e.first.first, x1 = e.first.second;
+        const bool both = lone[1 - w].count(e.first) > 0;
+        auto& v = e.second;
+        for (size_t i = 0, j; i < v.size(); i = j) {
+          for (j = i + 1; j < v.size() && v[j].ly - v[j - 1].hy <= 3 * row; j++) {}
+          int lo = v[i].ly, hi = v[j - 1].hy, best = -1, up = INT32_MAX;
+          // The closest strap above this channel, when none crosses it.
+          for (auto& q : sh[w]) if (q.level == above && q.r.lx <= x0 && q.r.hx >= x1) {
+            int d = std::max({0, lo - q.r.ly, q.r.hy - hi});
+            if (d < up) { up = d; best = q.r.ly; }
+          }
+          if (best >= 0) { lo = std::min(lo, best); for (auto& q : sh[w]) if (q.level == above && q.r.ly == best) hi = std::max(hi, q.r.hy); }
+          // A place that keeps clear of the other shapes on the layer.
+          std::vector<Rect> busy = blockers(L.level, s.width);
+          for (int k = 0; k < 2; k++) for (auto& q : sh[k]) if (q.level == L.level) busy.push_back(q.r.bloat(sp));
+          const int want = both ? x0 + (int)((int64_t)(x1 - x0) * (w == 0 ? 1 : 2) / 3) : (x0 + x1) / 2;
+          int at = -1;
+          for (int d = 0; d <= x1 - x0 && at < 0; d += std::max(g, s.width / 4)) for (int k : {-1, 1}) {
+            Rect r(snap(want + k * d - s.width / 2, g), lo, 0, hi);
+            r.hx = r.lx + s.width;
+            if (r.lx < x0 || r.hx > x1 || std::any_of(busy.begin(), busy.end(), [&](const Rect& b) { return b.overlaps(r); })) continue;
+            at = r.lx;
+            break;
+          }
+          if (at < 0) { narrow++; continue; }
+          push(w, L.level, Rect(at, lo, at + s.width, hi), SKind::STRIPE, false);
+          channels++;
+        }
+      }
+    }
+  }
+  if (channels) info("PDN", 23, "added %d straps in channels between macros", channels);
+  if (narrow) warn("PDN", 24, "%d channels have no room for a strap", narrow);
+
   // Vias. Shapes are sorted to find overlaps quickly.
   int nv = 0, bad = 0;
   std::set<std::pair<int, int>> conn;
@@ -388,12 +446,19 @@ void generatePdn(Db& db, const Pdn& P) {
     for (auto& s : sh[w]) N.swires.push_back({T.routing[s.level], s.r, s.kind});
   }
   if (bad) warn("PDN", 17, "%d crossings could not hold a via", bad);
+  int floating = 0;
+  for (int w = 0; w < 2; w++) {
+    std::vector<std::pair<int, Rect>> pins;
+    for (auto& mp : macroPins) if (mp.net == w) pins.emplace_back(T.routing[mp.level], mp.r);
+    floating += removeFloating(db, nets[w], pins);
+  }
+  if (floating) info("PDN", 25, "removed %d pieces of straps without a connection", floating);
 
   // Block pins on the requested layers, or on the topmost one.
   std::set<int> pl;
   int topL = 0;
   for (auto& gr : P.grids) for (int l : gr.pinLayers) pl.insert(l);
-  for (int w = 0; w < 2; w++) for (auto& s : sh[w]) topL = std::max(topL, s.level);
+  for (int w = 0; w < 2; w++) for (auto& s : db.nets[nets[w]].swires) topL = std::max(topL, T.layers[s.layer].level);
   if (pl.empty() && topL) pl.insert(T.routing[topL]);
   for (int w = 0; w < 2; w++) {
     Net& N = db.nets[nets[w]];
@@ -404,14 +469,14 @@ void generatePdn(Db& db, const Pdn& P) {
     db.pins[Q.pin].net = nets[w];
     Q.extra.clear();
     Q.placed = Q.fixed = false;
-    for (auto& s : sh[w]) {
-      if (!pl.count(T.routing[s.level])) continue;
-      if (!Q.placed) { Q.layer = T.routing[s.level]; Q.box = s.r; Q.placed = Q.fixed = true; }
-      else Q.extra.push_back({T.routing[s.level], s.r});
+    for (auto& s : N.swires) {
+      if (!pl.count(s.layer)) continue;
+      if (!Q.placed) { Q.layer = s.layer; Q.box = s.r; Q.placed = Q.fixed = true; }
+      else Q.extra.push_back({s.layer, s.r});
     }
   }
   std::map<std::string, int> cnt;
-  for (int w = 0; w < 2; w++) for (auto& s : sh[w]) cnt[T.rl(s.level).name + (s.kind == SKind::FOLLOWPIN ? " followpins" : s.kind == SKind::RING ? " ring segments" : " stripes")]++;
+  for (int w = 0; w < 2; w++) for (auto& s : db.nets[nets[w]].swires) cnt[T.layers[s.layer].name + (s.kind == SKind::FOLLOWPIN ? " followpins" : s.kind == SKind::RING ? " ring segments" : " stripes")]++;
   std::string txt;
   for (auto& c : cnt) txt += (txt.empty() ? "" : ", ") + std::to_string(c.second) + " " + c.first;
   info("PDN", 18, "%s, %d via stacks", txt.c_str(), nv);
@@ -419,46 +484,80 @@ void generatePdn(Db& db, const Pdn& P) {
   checkPowerGrid(db, true);
 }
 
-int checkPowerGrid(Db& db, bool verbose) {
-  Tech& T = db.tech;
-  struct S { int layer; Rect r; int net; int id; bool rail; };
+namespace {
+
+// Metal of the power nets with the pieces that touch each other.
+struct Metal {
+  struct S { int layer; Rect r; int net, id, wire; bool rail; };  // wire: index into Net::swires or -1
   std::vector<S> v;
-  int nn = 0;
-  for (size_t n = 0; n < db.nets.size(); n++) {
-    const Net& N = db.nets[n];
-    if (N.dead || !isPG(N.use)) continue;
-    nn++;
-    for (auto& s : N.swires) v.push_back({s.layer, s.r, (int)n, (int)v.size(), s.kind == SKind::FOLLOWPIN});
-    for (auto& a : N.svias) {
-      const ViaDef& d = T.vias[a.via];
-      int id = (int)v.size();
-      for (auto& r : d.botR) v.push_back({d.bot, r.shift(a.p.x, a.p.y), (int)n, id, false});
-      for (auto& r : d.topR) v.push_back({d.top, r.shift(a.p.x, a.p.y), (int)n, id, false});
-    }
-  }
-  if (v.empty()) { if (verbose) warn("PDN", 20, "there is no power grid"); return 1; }
-  std::vector<int> par(v.size());
-  std::iota(par.begin(), par.end(), 0);
-  std::function<int(int)> find = [&](int x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; };
-  for (size_t i = 0; i < v.size(); i++) par[find((int)i)] = find(v[i].id);
-  std::vector<int> ord(v.size());
-  std::iota(ord.begin(), ord.end(), 0);
-  std::sort(ord.begin(), ord.end(), [&](int a, int b) { return v[a].layer != v[b].layer ? v[a].layer < v[b].layer : v[a].r.lx < v[b].r.lx; });
+  std::vector<int> par;
   int shorts = 0;
-  std::vector<int> act;
-  for (size_t k = 0; k < ord.size(); k++) {
-    const S& a = v[ord[k]];
-    size_t w = 0;
-    for (int j : act) {
-      const S& b = v[j];
-      if (b.layer != a.layer || b.r.hx < a.r.lx) continue;
-      act[w++] = j;
-      if (!a.r.touches(b.r)) continue;
-      if (a.net == b.net) par[find(ord[k])] = find(j); else shorts++;
+  int find(int x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; }
+
+  Metal(const Db& db, const std::vector<int>& nets) {
+    const Tech& T = db.tech;
+    for (int n : nets) {
+      const Net& N = db.nets[n];
+      for (size_t i = 0; i < N.swires.size(); i++) v.push_back({N.swires[i].layer, N.swires[i].r, n, (int)v.size(), (int)i, N.swires[i].kind == SKind::FOLLOWPIN});
+      for (auto& a : N.svias) {
+        const ViaDef& d = T.vias[a.via];
+        int id = (int)v.size();
+        for (auto& r : d.botR) v.push_back({d.bot, r.shift(a.p.x, a.p.y), n, id, -1, false});
+        for (auto& r : d.topR) v.push_back({d.top, r.shift(a.p.x, a.p.y), n, id, -1, false});
+      }
     }
-    act.resize(w);
-    act.push_back(ord[k]);
+    par.resize(v.size());
+    std::iota(par.begin(), par.end(), 0);
+    for (size_t i = 0; i < v.size(); i++) par[find((int)i)] = find(v[i].id);
+    std::vector<int> ord(v.size());
+    std::iota(ord.begin(), ord.end(), 0);
+    std::sort(ord.begin(), ord.end(), [&](int a, int b) { return v[a].layer != v[b].layer ? v[a].layer < v[b].layer : v[a].r.lx < v[b].r.lx; });
+    std::vector<int> act;
+    for (size_t k = 0; k < ord.size(); k++) {
+      const S& a = v[ord[k]];
+      size_t w = 0;
+      for (int j : act) {
+        const S& b = v[j];
+        if (b.layer != a.layer || b.r.hx < a.r.lx) continue;
+        act[w++] = j;
+        if (!a.r.touches(b.r)) continue;
+        if (a.net == b.net) par[find(ord[k])] = find(j); else shorts++;
+      }
+      act.resize(w);
+      act.push_back(ord[k]);
+    }
   }
+};
+
+// Straps that reach neither a rail nor a macro, such as the ends cut off by a macro.
+int removeFloating(Db& db, int net, const std::vector<std::pair<int, Rect>>& pins) {
+  Metal m(db, {net});
+  std::set<int> keep;
+  for (size_t i = 0; i < m.v.size(); i++) {
+    bool on = m.v[i].rail;
+    for (auto& p : pins) on |= p.first == m.v[i].layer && p.second.touches(m.v[i].r);
+    if (on) keep.insert(m.find((int)i));
+  }
+  Net& N = db.nets[net];
+  std::vector<char> drop(N.swires.size(), 0);
+  int c = 0;
+  for (size_t i = 0; i < m.v.size(); i++) if (m.v[i].wire >= 0 && !keep.count(m.find((int)i))) { drop[m.v[i].wire] = 1; c++; }
+  size_t w = 0;
+  for (size_t i = 0; i < N.swires.size(); i++) if (!drop[i]) N.swires[w++] = N.swires[i];
+  N.swires.resize(w);
+  return c;
+}
+
+}  // namespace
+
+int checkPowerGrid(Db& db, bool verbose) {
+  std::vector<int> nets;
+  for (size_t n = 0; n < db.nets.size(); n++) if (!db.nets[n].dead && isPG(db.nets[n].use)) nets.push_back((int)n);
+  Metal m(db, nets);
+  auto& v = m.v;
+  const int shorts = m.shorts, nn = (int)nets.size();
+  auto find = [&](int x) { return m.find(x); };
+  if (v.empty()) { if (verbose) warn("PDN", 20, "there is no power grid"); return 1; }
   int opens = 0;
   std::map<int, std::map<int, double>> comp;
   for (size_t i = 0; i < v.size(); i++) comp[v[i].net][find((int)i)] += (double)v[i].r.w() * v[i].r.h();

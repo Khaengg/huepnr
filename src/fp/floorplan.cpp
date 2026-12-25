@@ -97,6 +97,50 @@ void makeAllTracks(Db& db) {
   for (int l = 1; l <= db.tech.numRouting(); l++) makeTracks(db, db.tech.routing[l], -1, -1, -1, -1);
 }
 
+void placeMacro(Db& db, int inst, Point at, Orient o) {
+  Inst& I = db.insts[inst];
+  I.x = at.x;
+  I.y = at.y;
+  I.o = o;
+  I.stat = PStat::FIXED;
+  const Macro& m = db.mac(I);
+  for (bool vertical : {true, false}) {
+    // Distance from the pins to the next track, per layer; the layer with the most pins decides.
+    std::map<int, std::map<int, int>> votes;
+    std::map<int, int> pins;
+    for (auto& t : m.terms) {
+      if (isPG(t.use)) continue;
+      for (auto& s : t.shapes) {
+        const Layer& L = db.tech.layers[s.layer];
+        if (!L.isRouting() || L.horizontal == vertical) continue;
+        const TrackGrid* g = db.prefTracks(s.layer);
+        if (!g || g->step <= 0) continue;
+        Point c = db.termRect(I, s.r).center();
+        int d = (g->start - (vertical ? c.x : c.y)) % g->step;
+        if (d < 0) d += g->step;
+        if (2 * d > g->step) d -= g->step;
+        votes[s.layer][d]++;
+        pins[s.layer]++;
+      }
+    }
+    int layer = -1, best = 0, move = 0;
+    for (auto& p : pins) if (layer < 0 || p.second > pins[layer]) layer = p.first;
+    if (layer < 0) continue;
+    for (auto& v : votes[layer]) if (v.second > best) { best = v.second; move = v.first; }
+    const int grid = std::max(1, db.tech.mfgGrid);
+    move = move / grid * grid;
+    (vertical ? I.x : I.y) += move;
+  }
+  Rect b = db.instBox(inst);
+  if (!db.core.contains(b)) warn("FP", 40, "macro %s reaches out of the core", I.name.c_str());
+  for (size_t i = 0; i < db.insts.size(); i++) {
+    if ((int)i == inst || db.insts[i].dead || db.insts[i].stat == PStat::NONE || db.mac(db.insts[i]).isCore()) continue;
+    Rect c = db.instBox((int)i);
+    if (std::max(b.lx, c.lx) < std::min(b.hx, c.hx) && std::max(b.ly, c.ly) < std::min(b.hy, c.hy)) warn("FP", 41, "macros %s and %s overlap", I.name.c_str(), db.insts[i].name.c_str());
+  }
+  db.placeRev++;
+}
+
 void cutRows(Db& db, int hx, int hy) {
   std::vector<Rect> bl;
   for (size_t i = 0; i < db.insts.size(); i++) {

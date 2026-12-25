@@ -62,6 +62,16 @@ static void registerFloorplan() {
     if (a.pos.empty()) { makeAllTracks(db()); return; }
     makeTracks(db(), needLayer(a.pos[0]), umKey(a, "-x_offset", -1), umKey(a, "-x_pitch", -1), umKey(a, "-y_offset", -1), umKey(a, "-y_pitch", -1));
   });
+  addCmd("place_macro", G, "fix a macro with its lower left corner at a location, moved by less than a pitch so that its pins meet the tracks", {"-macro_name", "-location", "-orientation"}, {}, 0, 0, [](Args& a) {
+    auto v = a.nums("-location");
+    Orient o = Orient::N;
+    if (v.size() != 2) throw Error("-location takes x and y in um");
+    if (a.has("-orientation") && !parseOrient(a.str("-orientation"), o)) throw Error("bad orientation " + a.str("-orientation"));
+    auto is = resolveInsts(a.str("-macro_name"));
+    if (is.size() != 1) throw Error("-macro_name has to match one instance");
+    placeMacro(db(), is[0], Point(db().toDbu(v[0]), db().toDbu(v[1])), o);
+    changedPlacement();
+  });
   addCmd("cut_rows", G, "remove row parts under macros", {"-halo_width_x", "-halo_width_y"}, {}, 0, 0, [](Args& a) { cutRows(db(), umKey(a, "-halo_width_x", 0), umKey(a, "-halo_width_y", 0)); });
   addCmd("tapcell", G, "place well taps and endcaps", {"-distance", "-tapcell_master", "-endcap_master", "-halo_width_x", "-halo_width_y", "-endcap_cpp", "-tap_prefix"}, {}, 0, 0, [](Args& a) {
     TapOptions o;

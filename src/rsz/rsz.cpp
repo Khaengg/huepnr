@@ -75,7 +75,7 @@ void Resizer::prepare(const RszOptions& o) {
   double rc = w.r * w.c;
   step_ = rc > 0 ? std::max(5.0, std::sqrt(2 * d1 / rc) / 3) * db_.tech.dbu : 0;
   usedArea_ = 0;
-  for (auto& i : db_.insts) if (!i.dead && !db_.mac(i).isFiller()) usedArea_ += area(i.macro);
+  for (auto& i : db_.insts) if (!i.dead && db_.mac(i).isCore() && !db_.mac(i).isFiller()) usedArea_ += area(i.macro);
   log_.clear();
   st_ = Stats();
 }

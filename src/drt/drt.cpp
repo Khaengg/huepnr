@@ -209,8 +209,8 @@ class DRouter {
 
   void makeGrid();
   void chooseVias();
-  void stamp(int level, const Rect& r, bool hard, int d) { stampTo(level, r, hard ? kFixed : kRouted, d); }
-  void stampTo(int level, const Rect& r, Kind f, int d);
+  void stamp(int level, const Rect& r, bool hard, int d) { stampTo(level, r, hard ? kFixed : kRouted, d, r.minDim()); }
+  void stampTo(int level, const Rect& r, Kind f, int d, int ruleWidth);
   void reserve(int net, int sign);  // keeps other nets away from the few places where a pin can be entered
   void stampCut(int level, const Rect& r, bool hard, int d);  // cuts between level and level + 1
   template <class F> void viasNear(int level, const Rect& r, F&& f) const;
@@ -369,10 +369,9 @@ bool DRouter::viaClash(const Rect& p, const Rect& r, const Layer& L, int rw) con
   return (double)dx * dx + (double)dy * dy < (double)s * s;
 }
 
-void DRouter::stampTo(int l, const Rect& r, Kind f, int d) {
+void DRouter::stampTo(int l, const Rect& r, Kind f, int d, int rw) {
   if (l < 1 || l > hi_) return;
   const Layer& Y = T_.rl(l);
-  int rw = r.minDim();
   if (l >= lo_) {
     GL& g = G_[l];
     // Wires.
@@ -524,7 +523,7 @@ void DRouter::reserve(int n, int sign) {
       for (auto& b : u) if (b.first->p == a.p && b.first->via == a.via) { b.second++; dup = true; }
       if (!dup) u.emplace_back(&a, 1);
     }
-    for (auto& a : u) if (int w = std::max(1, kReserveUnits * a.second / all)) stampTo(a.first->l, T_.vias[a.first->via].topBox.shift(a.first->p.x, a.first->p.y), kReserved, sign * w);
+    for (auto& a : u) if (int w = std::max(1, kReserveUnits * a.second / all)) stampTo(a.first->l, T_.vias[a.first->via].topBox.shift(a.first->p.x, a.first->p.y), kReserved, sign * w, 0);
   }
 }
 
@@ -539,7 +538,7 @@ bool DRouter::fixedClash(int layer, const Rect& r, int net) const {
     const DShape& q = fixed_.s[layer][i];
     if (q.net == net) return;
     if (L.isCut()) { double dx = gapX(q.r, r), dy = gapY(q.r, r); if (dx * dx + dy * dy < (double)m * m) bad = true; }
-    else if (viaClash(r, q.r, L, q.r.minDim())) bad = true;
+    else if (viaClash(r, q.r, L, q.ruleWidth())) bad = true;
   });
   return bad;
 }
@@ -1481,7 +1480,7 @@ DrtResult DRouter::run() {
   collectFixed(db_, fixed_);
   for (size_t li = 0; li < T_.layers.size(); li++) {
     const Layer& L = T_.layers[li];
-    if (L.isRouting() && L.level >= lo_) for (auto& q : fixed_.s[li]) stamp(L.level, q.r, true, 1);
+    if (L.isRouting() && L.level >= lo_) for (auto& q : fixed_.s[li]) stampTo(L.level, q.r, kFixed, 1, q.ruleWidth());
     if (L.isCut()) for (auto& q : fixed_.s[li]) stampCut(L.level, q.r, true, 1);
   }
   makeAccess();

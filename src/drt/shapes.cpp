@@ -38,6 +38,7 @@ void LayerShapes::index(const Db& db) {
 void collectFixed(const Db& db, LayerShapes& out) {
   const Tech& T = db.tech;
   out.s.assign(T.layers.size(), {});
+  const uint8_t obs = T.obsMinSpacing ? DShape::OBS : DShape::FIXED;
   auto keep = [&](int l) { return T.layers[l].isRouting() || T.layers[l].isCut(); };
   for (size_t i = 0; i < db.insts.size(); i++) {
     const Inst& I = db.insts[i];
@@ -47,7 +48,7 @@ void collectFixed(const Db& db, LayerShapes& out) {
       int net = I.pins.empty() || I.pins[t] < 0 ? -1 : db.pins[I.pins[t]].net;
       for (auto& s : m.terms[t].shapes) if (keep(s.layer)) out.s[s.layer].push_back({db.termRect(I, s.r), net, DShape::FIXED, (int)i});
     }
-    for (auto& s : m.obs) if (keep(s.layer)) out.s[s.layer].push_back({db.termRect(I, s.r), -1, DShape::FIXED, (int)i});
+    for (auto& s : m.obsOpen) if (keep(s.layer)) out.s[s.layer].push_back({db.termRect(I, s.r), -1, obs, (int)i});
   }
   for (size_t i = 0; i < db.ports.size(); i++) {
     const Port& p = db.ports[i];
@@ -67,7 +68,7 @@ void collectFixed(const Db& db, LayerShapes& out) {
       for (auto& r : d.topR) out.s[d.top].push_back({r.shift(v.p.x, v.p.y), (int)n, DShape::FIXED, -1});
     }
   }
-  for (auto& b : db.rblocks) if (keep(b.layer)) out.s[b.layer].push_back({b.r, -1, DShape::FIXED, -1});
+  for (auto& b : db.rblocks) if (keep(b.layer)) out.s[b.layer].push_back({b.r, -1, obs, -1});
   out.index(db);
 }
 
@@ -270,7 +271,7 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
         if (cut) s = L.spacing;
         else {
           int prl = dx == 0 ? std::min(a.r.hx, b.r.hx) - std::max(a.r.lx, b.r.lx) : dy == 0 ? std::min(a.r.hy, b.r.hy) - std::max(a.r.ly, b.r.ly) : -1;
-          s = L.spacingFor(std::max(a.r.minDim(), b.r.minDim()), prl);
+          s = L.spacingFor(std::max(a.ruleWidth(), b.ruleWidth()), prl);
         }
         if ((double)dx * dx + (double)dy * dy >= (double)s * s) return;
         if (fixed && inside()) return;

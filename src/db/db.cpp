@@ -372,6 +372,15 @@ const TrackGrid* Db::prefTracks(int layer) const {
 double Db::coreArea() const {
   double a = 0;
   for (auto& r : rows) a += (double)r.n * r.step * tech.sites[r.site].h;
+  for (size_t k = 0; k < insts.size(); k++) {
+    const Inst& i = insts[k];
+    if (i.dead || i.stat == PStat::NONE || mac(i).isCore()) continue;
+    Rect b = instBox((int)k);
+    for (auto& r : rows) {
+      Rect q(r.x, r.y, r.x + r.n * r.step, r.y + tech.sites[r.site].h);
+      if (q.overlaps(b)) a -= (double)(std::min(q.hx, b.hx) - std::max(q.lx, b.lx)) * (std::min(q.hy, b.hy) - std::max(q.ly, b.ly));
+    }
+  }
   return a;
 }
 bool Db::hasPlacement() const {

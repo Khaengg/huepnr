@@ -21,6 +21,8 @@ void initFloorplan(Db& db, const FloorplanOptions& o);
 // Values in dbu; negative means "take it from LEF".
 void makeTracks(Db& db, int layer, int xOff, int xPitch, int yOff, int yPitch);
 void makeAllTracks(Db& db);
+// Places a macro so that most of its signal pins sit on routing tracks; it moves by less than a pitch.
+void placeMacro(Db& db, int inst, Point at, Orient o);
 // Removes the row parts covered by placed macros (plus a halo) and by hard blockages.
 void cutRows(Db& db, int haloX, int haloY);
 struct TapOptions {

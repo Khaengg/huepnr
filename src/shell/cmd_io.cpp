@@ -108,11 +108,15 @@ void registerIo() {
     return ar;
   };
   addCmd("design_area", "design", "area of all cells but the fillers in um2", {}, {}, 0, 0, [cells](Args& a) { a.ret(db().toUm2(cells())); });
-  addCmd("report_design_area", "design", "cell area and utilisation", {}, {}, 0, 0, [cells](Args&) {
-    double ar = cells(), c = db().coreArea();
-    out("Design area %.0f u^2 %.1f%% utilization.", db().toUm2(ar), c > 0 ? 100 * ar / c : 0);
+  addCmd("report_design_area", "design", "cell area and utilisation of the rows", {}, {}, 0, 0, [cells](Args&) {
+    double ar = cells(), c = db().coreArea(), blocks = 0;
+    for (auto& i : db().insts) if (!i.dead && !db().mac(i).isCore()) blocks += (double)db().mac(i).w * db().mac(i).h;
+    double u = c > 0 ? (ar - blocks) / c : 0;
+    if (blocks > 0) out("Design area %.0f u^2, %.0f of it in macros, %.1f%% utilization of the rows.", db().toUm2(ar), db().toUm2(blocks), 100 * u);
+    else out("Design area %.0f u^2 %.1f%% utilization.", db().toUm2(ar), 100 * u);
     metric("cell_area_um2", db().toUm2(ar));
-    if (c > 0) metric("utilization", ar / c);
+    if (blocks > 0) metric("macro_area_um2", db().toUm2(blocks));
+    if (c > 0) metric("utilization", u);
   });
   addCmd("report_cell_usage", "design", "number and area of cells by type", {}, {"-verbose"}, 0, 0, [](Args& a) {
     std::map<std::string, std::pair<int, double>> g, m;
