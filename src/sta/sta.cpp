@@ -145,8 +145,11 @@ void Sta::instResized(int inst, int) {
   }
   for (int p : db.insts[inst].pins) {
     int n = db.pins[p].net;
-    if (n >= 0 && !db.isPGNet(n)) dirtyNets_.push_back(n);
-    if (n >= 0) dirtyPins_.push_back(p);
+    if (n < 0) continue;
+    dirtyPins_.push_back(p);
+    if (db.isPGNet(n)) continue;
+    dirtyNets_.push_back(n);
+    if (par.mode == Parasitics::PLACEMENT) par.invalidate(n);  // the pins moved with the new master
   }
   reqValid_ = false;
   rev_++;
@@ -266,7 +269,7 @@ void Sta::netlistEdited(const std::vector<int>& nets, const std::vector<int>& in
       for (auto& c : corners) c.arcD.resize(c.arcD.size() + lc->arcs.size());
     }
     for (int p : db.insts[i].pins) {
-      if (!lc) { level_[p] = -1; for (auto& c : corners) c.arr[p].clear(); } else dirtyPins_.push_back(p);
+      if (!lc) { level_[p] = -1; for (auto& c : corners) { c.arr[p].clear(); if ((size_t)p < c.req.size()) { c.req[p].clear(); c.slack[p] = {kUnset, kUnset}; } } } else dirtyPins_.push_back(p);
     }
   }
   // Raise levels behind the edit; they never need to go down.
@@ -929,6 +932,7 @@ void Sta::fullPropagate(int ci) {
 void Sta::update() {
   if (corners[0].libs.empty()) fail("STA", 1, "no Liberty library has been read");
   if (graphRev_ != db.netlistRev) buildGraph();
+  if (dirtyNets_.size() > db.nets.size() / 6) full_ = true;  // faster in parallel from the start
   if (full_) {
     for (size_t c = 0; c < corners.size(); c++) {
       if (corners[c].libs.empty()) fail("STA", 2, "corner %s has no Liberty library", corners[c].name.c_str());
@@ -939,6 +943,8 @@ void Sta::update() {
     full_ = false;
     dirtyNets_.clear();
     dirtyPins_.clear();
+    touched_.clear();
+    reqLocal_ = false;
     reqValid_ = false;
     rev_++;
   } else if (!dirtyNets_.empty() || !dirtyPins_.empty()) incrementalPropagate();
@@ -971,11 +977,12 @@ void Sta::incrementalPropagate() {
         auto oldS = C.slew[p];
         oldA = C.arr[p];
         computePin((int)ci, p);
+        if (reqLocal_) touched_.push_back(p);
         bool ch = oldA.size() != C.arr[p].size();
-        for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(oldS[mm][rf] - C.slew[p][mm][rf]) > 1e-6f;
+        for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(oldS[mm][rf] - C.slew[p][mm][rf]) > 1e-7f;
         for (size_t i = 0; i < oldA.size() && !ch; i++) {
           ch |= oldA[i].tag != C.arr[p][i].tag;
-          for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(oldA[i].t[mm][rf] - C.arr[p][i].t[mm][rf]) > 1e-6f;
+          for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(oldA[i].t[mm][rf] - C.arr[p][i].t[mm][rf]) > 1e-7f;
         }
         const Pin& P = db.pins[p];
         if (isEnd_[p]) markEnd(p);
@@ -997,7 +1004,7 @@ void Sta::incrementalPropagate() {
       }
     }
   }
-  for (int p : eps) updateEndpoint(p);
+  for (int p : eps) { updateEndpoint(p); if (reqLocal_) touched_.push_back(p); }
   dirtyNets_.clear();
   dirtyPins_.clear();
   reqValid_ = false;
@@ -1049,7 +1056,7 @@ bool Sta::matchExc(const PathException& e, int id, const Tag& t, int endPin, int
   }
   if (!e.thru.empty() && stage < (int)e.thru.size()) return false;
   if (e.hasTo) {
-    bool ok = e.to.pins.count(endPin) > 0;
+    bool ok = e.to.pins.count(endPin) > 1e-7f;
     if (!ok && captureEdge >= 0 && e.to.clocks.count(captureEdge / 2)) ok = true;
     if (!ok) return false;
   }
@@ -1262,33 +1269,26 @@ std::vector<int> Sta::violatingEndpoints(int mm, double margin) {
 
 // ---------------------------------------------------------------- required times
 
-void Sta::requiredCorner(int ci) {
+void Sta::startRequired(int ci, int p) {
   Corner& C = corners[ci];
-  size_t N = db.pins.size();
-  C.req.resize(N);
-  C.slack.assign(N, {kUnset, kUnset});
-  parallelChunks((int)N, [&](int b, int e, int) {
-    for (int p = b; p < e; p++) {
-      C.req[p] = C.arr[p];
-      for (auto& a : C.req[p]) { a.t[MAX][0] = a.t[MAX][1] = kUnset; a.t[MIN][0] = a.t[MIN][1] = -kUnset; }
-    }
+  C.req[p] = C.arr[p];
+  for (auto& a : C.req[p]) { a.t[MAX][0] = a.t[MAX][1] = kUnset; a.t[MIN][0] = a.t[MIN][1] = -kUnset; }
+  if (!isEnd_[p]) return;
+  evalEndpoint(ci, p, [&](const EndEval& e) {
+    Arr& r = C.req[p][e.data - C.arr[p].data()];
+    float v = (float)e.required;
+    r.t[e.mm][e.rf] = e.mm == MAX ? std::min(r.t[e.mm][e.rf], v) : std::max(r.t[e.mm][e.rf], v);
   });
-  parallelDynamic((int)endpoints_.size(), [&](int i, int) {
-    int p = endpoints_[i];
-    evalEndpoint(ci, p, [&](const EndEval& e) {
-      Arr& r = C.req[p][e.data - C.arr[p].data()];
-      float v = (float)e.required;
-      r.t[e.mm][e.rf] = e.mm == MAX ? std::min(r.t[e.mm][e.rf], v) : std::max(r.t[e.mm][e.rf], v);
-    });
-  }, 64);
+}
+
+void Sta::pullRequired(int ci, int u) {
+  Corner& C = corners[ci];
   auto findReq = [&](int pin, int tag) -> Arr* { for (auto& r : C.req[pin]) if (r.tag == tag) return &r; return nullptr; };
-  auto pull = [&](int u) {
-    const Pin& P = db.pins[u];
-    ArrVec& R = C.req[u];
-    if (R.empty()) return;
+  const Pin& P = db.pins[u];
+  ArrVec& R = C.req[u];
+  if (!R.empty()) {
     if (db.isDriver(u)) {
-      if (P.net < 0) return;
-      for (int w : db.nets[P.net].pins) {
+      if (P.net >= 0) for (int w : db.nets[P.net].pins) {
         if (db.isDriver(w)) continue;
         for (auto& r : R) {
           const Tag t = tags_[r.tag];
@@ -1306,8 +1306,7 @@ void Sta::requiredCorner(int ci) {
     } else if (P.inst >= 0) {
       const LibCell* lc = cell(P.inst, ci);
       int pt = lc ? portOfPin(u, ci) : -1;
-      if (pt < 0) return;
-      for (int ai : lc->arcsFrom[pt]) {
+      if (pt >= 0) for (int ai : lc->arcsFrom[pt]) {
         const LibArc& a = lc->arcs[ai];
         if (!arcEnabled(P.inst, *lc, a)) continue;
         int v = pinOfPort(P.inst, a.to, ci);
@@ -1331,32 +1330,85 @@ void Sta::requiredCorner(int ci) {
           }
       }
     }
-  };
+  }
+  float sx = kUnset, sn = kUnset;
+  for (size_t i = 0; i < C.arr[u].size(); i++)
+    for (int rf = 0; rf < 2; rf++) {
+      const Arr &a = C.arr[u][i], &r = C.req[u][i];
+      if (a.has(MAX, rf) && r.t[MAX][rf] < kUnset / 2) sx = std::min(sx, r.t[MAX][rf] - a.t[MAX][rf]);
+      if (a.has(MIN, rf) && r.t[MIN][rf] > -kUnset / 2) sn = std::min(sn, a.t[MIN][rf] - r.t[MIN][rf]);
+    }
+  C.slack[u] = {sn, sx};
+}
+
+void Sta::requiredCorner(int ci) {
+  Corner& C = corners[ci];
+  size_t N = db.pins.size();
+  C.req.resize(N);
+  C.slack.assign(N, {kUnset, kUnset});
+  parallelChunks((int)N, [&](int b, int e, int) { for (int p = b; p < e; p++) startRequired(ci, p); });
   for (size_t l = levelStart_.size() - 1; l-- > 0;) {
     int b = levelStart_[l], e = levelStart_[l + 1];
-    parallelChunks(e - b, [&](int x, int y, int) {
-      for (int k = x; k < y; k++) {
-        int u = order_[b + k];
-        pull(u);
-        float sx = kUnset, sn = kUnset;
-        for (size_t i = 0; i < C.arr[u].size(); i++)
-          for (int rf = 0; rf < 2; rf++) {
-            const Arr &a = C.arr[u][i], &r = C.req[u][i];
-            if (a.has(MAX, rf) && r.t[MAX][rf] < kUnset / 2) sx = std::min(sx, r.t[MAX][rf] - a.t[MAX][rf]);
-            if (a.has(MIN, rf) && r.t[MIN][rf] > -kUnset / 2) sn = std::min(sn, a.t[MIN][rf] - r.t[MIN][rf]);
-          }
-        C.slack[u] = {sn, sx};
-      }
-    }, 256);
+    parallelChunks(e - b, [&](int x, int y, int) { for (int k = x; k < y; k++) pullRequired(ci, order_[b + k]); }, 256);
   }
+}
+
+// Repairs the required times around the pins that were recomputed.
+void Sta::requiredLocal(int ci) {
+  Corner& C = corners[ci];
+  if (C.req.size() < db.pins.size()) { C.req.resize(db.pins.size()); C.slack.resize(db.pins.size(), {kUnset, kUnset}); }
+  std::vector<std::vector<int>> bucket(maxLevel_ + 2);
+  std::vector<char> in(db.pins.size(), 0);
+  auto push = [&](int p) { if (p >= 0 && level_[p] >= 0 && !in[p]) { in[p] = 1; bucket[level_[p]].push_back(p); } };
+  auto pushFanin = [&](int u) {
+    const Pin& P = db.pins[u];
+    if (db.isDriver(u)) {
+      if (P.inst < 0) return;
+      const LibCell* lc = cell(P.inst, ci);
+      int pt = lc ? portOfPin(u, ci) : -1;
+      if (pt >= 0) for (int ai : lc->arcsTo[pt]) push(pinOfPort(P.inst, lc->arcs[ai].from, ci));
+    } else if (P.net >= 0) for (int w : db.nets[P.net].pins) if (db.isDriver(w)) push(w);
+  };
+  for (int p : touched_) push(p);
+  std::vector<int> all;
+  std::vector<char> hot(db.pins.size(), 0);
+  for (int p : touched_) if (!hot[p]) { hot[p] = 1; pushFanin(p); }
+  ArrVec old;
+  for (size_t l = bucket.size(); l-- > 0;)
+    for (size_t k = 0; k < bucket[l].size(); k++) {
+      int u = bucket[l][k];
+      old = C.req[u];
+      startRequired(ci, u);
+      pullRequired(ci, u);
+      bool ch = old.size() != C.req[u].size();
+      for (size_t i = 0; i < old.size() && !ch; i++) {
+        ch |= old[i].tag != C.req[u][i].tag;
+        for (int mm = 0; mm < 2 && !ch; mm++) for (int rf = 0; rf < 2; rf++) ch |= std::fabs(old[i].t[mm][rf] - C.req[u][i].t[mm][rf]) > 1e-7f;
+      }
+      if (ch) pushFanin(u);
+    }
 }
 
 void Sta::updateRequired() {
   update();
   if (reqValid_) return;
   refreshOrder();
-  for (size_t c = 0; c < corners.size(); c++) requiredCorner((int)c);
+  if (reqLocal_ && touched_.size() < db.pins.size() / 8) for (size_t c = 0; c < corners.size(); c++) requiredLocal((int)c);
+  else for (size_t c = 0; c < corners.size(); c++) requiredCorner((int)c);
+  touched_.clear();
+  reqLocal_ = true;
   reqValid_ = true;
+}
+
+float Sta::edgeSlack(int pin, int rf) {
+  updateRequired();
+  float s = kUnset;
+  for (auto& c : corners)
+    for (size_t i = 0; i < c.arr[pin].size() && i < c.req[pin].size(); i++) {
+      const Arr &a = c.arr[pin][i], &r = c.req[pin][i];
+      if (a.has(MAX, rf) && r.t[MAX][rf] < kUnset / 2) s = std::min(s, r.t[MAX][rf] - a.t[MAX][rf]);
+    }
+  return s;
 }
 
 float Sta::pinSlack(int pin, int mm) {

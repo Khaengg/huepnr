@@ -151,6 +151,7 @@ class Sta {
   bool isClockNet(int net);
   int clockOfPin(int pin);           // first clock index or -1
   double clockArrival(int pin, int mm = MAX, int corner = 0);  // latency at a register clock pin
+  float edgeSlack(int pin, int rf);  // setup slack of one edge, worst over corners and tags
   bool isRegClk(int pin) const;      // clock pin of a sequential cell
   const std::vector<int>& endpoints() const { return endpoints_; }
   const std::vector<int>& levelOrder() { refreshOrder(); return order_; }
@@ -214,6 +215,9 @@ class Sta {
   void evalEndpoint(int c, int pin, const std::function<void(const EndEval&)>& fn);
   void updateEndpoint(int pin);
   void requiredCorner(int c);
+  void requiredLocal(int c);
+  void startRequired(int c, int pin);  // unset, or the check for endpoints
+  void pullRequired(int c, int pin);   // from the fanout; also sets the slack
   int internTag(const Tag& t);
   int advanceExc(const Tag& t, int pin);
   int launchExc(int pin);
@@ -257,6 +261,8 @@ class Sta {
   std::map<std::pair<int, int>, Rel> relCache_;
   std::vector<int> dirtyNets_;
   std::vector<int> dirtyPins_;
+  std::vector<int> touched_;   // pins recomputed since the last complete set of required times
+  bool reqLocal_ = false;      // required times are complete except around touched_
   std::vector<int8_t> constVal_;
   bool useCrpr_ = false;
   std::vector<std::pair<int, int>> loopArcs_;  // broken timing loops (from, to)

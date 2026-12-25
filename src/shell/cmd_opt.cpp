@@ -1,4 +1,6 @@
 // Netlist optimisation: design rules, timing repair, tie cells.
+#include <cmath>
+
 #include "fp/fp.h"
 #include "rsz/rsz.h"
 #include "shell/shell.h"
@@ -43,8 +45,27 @@ static void needPlacement() {
   }
 }
 
+// Largest difference between the incrementally kept slacks and a calculation from scratch.
+static double timingDrift() {
+  Sta& s = sta();
+  std::vector<std::array<float, 2>> a(db().pins.size());
+  for (size_t p = 0; p < a.size(); p++) a[p] = {s.pinSlack((int)p, MIN), s.pinSlack((int)p, MAX)};
+  s.par.invalidateAll();
+  s.invalidate();
+  double d = 0;
+  std::string worst;
+  for (size_t p = 0; p < a.size(); p++) for (int mm = 0; mm < 2; mm++) {
+    double x = a[p][mm], y = s.pinSlack((int)p, mm);
+    if (x > kUnset / 4 && y > kUnset / 4) continue;
+    if (std::fabs(x - y) > d) { d = std::fabs(x - y); worst = strf("%s %s slack %g, from scratch %g", db().pinName((int)p).c_str(), mm ? "max" : "min", x, y); }
+  }
+  if (d > 1e-3) out("%s", worst.c_str());
+  return d;
+}
+
 void registerOpt() {
   const char* G = "optimisation";
+  addCmd("check_incremental_timing", G, "compare the incrementally updated slacks with a calculation from scratch; returns the largest difference", {}, {}, 0, 0, [](Args& a) { a.ret(strf("%g", timingDrift() / sta().timeUnit)); });
   addCmd("repair_design", G, "buffer and size nets that violate slew, load, fanout or length limits",
          {"-max_wire_length", "-slew_margin", "-cap_margin", "-max_utilization"}, {"-verbose", "-pre_placement"}, 0, 0, [](Args& a) {
            needPlacement();
