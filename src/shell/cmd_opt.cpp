@@ -63,7 +63,46 @@ static double timingDrift() {
   return d;
 }
 
+static CtsOptions ctsOptions(Args& a) {
+  CtsOptions o;
+  auto master = [](const std::string& n) {
+    int m = db().findMacro(n);
+    if (m < 0) throw Error("no library cell named \"" + n + "\"");
+    return m;
+  };
+  if (a.has("-buf_list")) for (auto& n : splitWs(a.str("-buf_list"))) o.buffers.push_back(master(n));
+  if (a.has("-root_buf")) o.rootBuffer = master(a.str("-root_buf"));
+  if (a.has("-clk_nets")) for (auto& n : splitWs(a.str("-clk_nets"))) {
+    int k = db().findNet(n.compare(0, 4, "net:") == 0 ? n.substr(4) : n);
+    if (k < 0) throw Error("no net named \"" + n + "\"");
+    o.nets.push_back(k);
+  }
+  o.clusterSize = a.integer("-sink_clustering_size", 0);
+  o.clusterDiameter = a.num("-sink_clustering_max_diameter", 0);
+  o.maxSlew = a.num("-max_slew", 0) * sta().timeUnit;
+  return o;
+}
+
+static void registerCts() {
+  const char* G = "clock tree";
+  addCmd("clock_tree_synthesis", G, "build balanced buffer trees for the clock nets",
+         {"-buf_list", "-root_buf", "-clk_nets", "-sink_clustering_size", "-sink_clustering_max_diameter", "-max_slew", "-wire_unit", "-distance_between_buffers", "-num_static_layers", "-branching_point_buffers_distance", "-clustering_exponent", "-clustering_unbalance_ratio"},
+         {"-sink_clustering_enable", "-balance_leaves", "-post_cts_disable", "-obstruction_aware", "-apply_ndr", "-insertion_delay", "-skip_tuning"}, 0, 0, [](Args& a) {
+           needPlacement();
+           CtsOptions o = ctsOptions(a);
+           int n = app().cts.run(o);
+           hookPower();
+           if (n && !a.flag("-skip_tuning")) app().cts.tune(o);
+           a.ret(strf("%d", n));
+         });
+  addCmd("balance_clock_tree", G, "resize the leaf buffers of existing clock trees to reduce skew", {"-buf_list", "-max_slew"}, {}, 0, 0, [](Args& a) {
+    needPlacement();
+    a.ret(strf("%g", app().cts.tune(ctsOptions(a)) / sta().timeUnit));
+  });
+}
+
 void registerOpt() {
+  registerCts();
   const char* G = "optimisation";
   addCmd("check_incremental_timing", G, "compare the incrementally updated slacks with a calculation from scratch; returns the largest difference", {}, {}, 0, 0, [](Args& a) { a.ret(strf("%g", timingDrift() / sta().timeUnit)); });
   addCmd("repair_design", G, "buffer and size nets that violate slew, load, fanout or length limits",
