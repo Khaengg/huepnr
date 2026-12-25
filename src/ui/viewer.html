@@ -71,6 +71,7 @@ a:hover{text-decoration:underline}
 .stg{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:6px 4px}
 .stg:hover{background:var(--raise)}
 .stg div{display:flex;justify-content:space-between;gap:10px}
+.stg .w{flex-wrap:wrap;row-gap:0}
 .stg .m{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stg small{color:var(--dim);font-size:12px;white-space:nowrap}
 .bar{display:flex;gap:2px;height:5px;margin-top:4px}
@@ -741,7 +742,7 @@ const pathView = (p, id) => {
         el('div', {}, el('span', {class: 'm'}, inst < 0 ? M.ports[q[1]][0] : IN[inst]), el('b', {}, fx(q[3]))),
         el('div', {}, el('small', {}, inst < 0 ? 'port' : MA[im[inst]].n), el('small', {}, s.out ? cellPins(s.in) : cellPins(q), s.out ? ' to ' : '', s.out ? cellPins(s.out) : '', q[2] === 0 ? ' rise' : ' fall')),
         el('div', {class: 'bar'}, s.cell > 0 ? el('i', {style: 'background:#338ced;width:' + s.cell / max * 100 + '%'}) : null, s.wire > 0 ? el('i', {style: 'background:#e76624;width:' + s.wire / max * 100 + '%'}) : null),
-        el('div', {}, el('small', {}, 'cell ' + fx(s.cell) + ', wire ' + fx(s.wire)), el('small', {}, s.out ? 'slew ' + fx(q[4]) + ', load ' + fx(q[5] * 1000, 1) + ' fF' + (q[6] ? ', fanout ' + q[6] : '') : 'slew ' + fx(q[4]))));
+        el('div', {class: 'w'}, el('small', {}, 'cell ' + fx(s.cell) + ', wire ' + fx(s.wire)), el('small', {}, s.out ? 'slew ' + fx(q[4]) + ', load ' + fx(q[5] * 1000, 1) + ' fF' + (q[6] ? ', fanout ' + q[6] : '') : 'slew ' + fx(q[4]))));
     })];
 };
 const object = () => {
