@@ -65,11 +65,13 @@ struct DrcViolation {
 };
 const char* drcKindName(DrcViolation::Kind k);
 
-// Places where two overlapping or touching shapes of one net meet in a neck narrower than the
-// minimum width. Reports the index pairs into v.
-void findNecks(const std::vector<Rect>& v, int minWidth, std::vector<std::pair<int, int>>& out);
+// Places where the union of the shapes is narrower than the minimum width between two inner
+// corners. Each result spans the two corners.
+void findNecks(const std::vector<Rect>& v, int minWidth, std::vector<Rect>& out);
 // Holes in the union of the shapes with less than minArea, each as a list of rectangles.
 void findHoles(const std::vector<Rect>& v, int64_t minArea, std::vector<std::vector<Rect>>& out);
+
+bool coveredBy(const Rect& r, const std::vector<Rect>& by);
 
 // Checks the routes against each other and against everything fixed. When nets is given only
 // problems that involve one of them are reported.

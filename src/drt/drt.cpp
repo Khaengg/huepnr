@@ -144,8 +144,8 @@ class DRouter {
   float apCost(const Ap& a) const;
   void finishNet(int net, const std::vector<std::vector<Node>>& paths, const std::vector<Ap>& used);
   void repairNet(int net);
-  template <class F> void fixArea(int level, std::vector<Rect>& v, const std::vector<LShape>& pins, F&& patch) const;
-  template <class F> void fillNotches(int level, std::vector<Rect>& v, F&& patch) const;
+  template <class F> void fixArea(int level, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const;
+  template <class F> void fillNotches(int level, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const;
   int conflictsOf(int level, const Rect& r) const;
   void routeBatch(const std::vector<int>& nets, int grow, std::vector<Scratch>& scr);
   void addHistory(const DrcViolation& v);
@@ -409,14 +409,6 @@ int DRouter::apMetal(const Ap& a, Rect r[3]) const {
   if (ac != tt) put(al, al, std::min(ac, tt), std::max(ac, tt));
   if (al != cc) put(std::min(al, cc), std::max(al, cc), tt, tt);
   return k;
-}
-
-static bool coveredBy(const Rect& r, const std::vector<Rect>& c) {
-  for (auto& q : c) if (q.contains(r)) return true;
-  if (c.size() < 2) return false;
-  std::vector<Rect> v;
-  for (auto& q : c) if (q.touches(r)) v.push_back(q.intersect(r));
-  return unionArea(v) == r.area();
 }
 
 void DRouter::accessFor(int pin, std::vector<Ap>& out) {
@@ -957,7 +949,7 @@ int DRouter::conflictsOf(int l, const Rect& r) const {
 // and small islands of metal.
 void DRouter::repairNet(int n) {
   Net& N = db_.nets[n];
-  std::vector<std::vector<Rect>> sh(hi_ + 1);
+  std::vector<std::vector<Rect>> sh(hi_ + 1), pin(hi_ + 1);
   for (auto& w : N.wires) sh[T_.layers[w.layer].level].push_back(w.rect());
   for (auto& v : N.vias) {
     const ViaDef& D = T_.vias[v.via];
@@ -966,48 +958,54 @@ void DRouter::repairNet(int n) {
     if (l + 1 <= hi_) sh[l + 1].push_back(D.topBox.shift(v.p.x, v.p.y));
   }
   std::vector<LShape> ps;
-  bool havePins = false;
+  for (int p : N.pins) db_.pinShapes(p, ps);
+  for (auto& q : ps) if (T_.layers[q.layer].isRouting() && T_.layers[q.layer].level >= lo_ && T_.layers[q.layer].level <= hi_) pin[T_.layers[q.layer].level].push_back(q.r);
+  const int grid = std::max(1, T_.mfgGrid);
   for (int l = lo_; l <= hi_; l++) {
-    auto& v = sh[l];
+    // v holds the routes first and then the pins of the net on this layer.
+    std::vector<Rect> &v = sh[l], &P = pin[l];
     if (v.empty()) continue;
     const Layer& L = T_.rl(l);
-    int mw = L.minWidth > 0 ? L.minWidth : L.width;
+    const int mw = L.minWidth > 0 ? L.minWidth : L.width;
     auto patch = [&](const Rect& r) { N.patches.push_back({T_.routing[l], r}); v.push_back(r); };
-    fillNotches(l, v, patch);
-    for (int pass = 0; pass < 3; pass++) {
+    auto ours = [&](const Rect& q) { for (auto& r : v) if (r.touches(q) && (P.empty() || !coveredBy(r, P))) return true; return false; };
+    fillNotches(l, v, P, patch);
+    for (int pass = 0; pass < 4; pass++) {
       size_t m = v.size();
-      std::vector<std::pair<int, int>> nk;
-      findNecks(v, mw, nk);
-      for (auto& k : nk) {
-        // A square block over the neck, inside the box of both shapes.
-        const Rect a = v[k.first], b = v[k.second];
-        Rect q = a.intersect(b), box = a;
-        box.merge(b);
-        int dx = std::max(0, mw - q.w()), dy = std::max(0, mw - q.h());
-        q = Rect(q.lx - (dx + 1) / 2, q.ly - (dy + 1) / 2, q.hx + (dx + 1) / 2, q.hy + (dy + 1) / 2);
-        if (q.lx < box.lx) q = q.shift(box.lx - q.lx, 0); else if (q.hx > box.hx) q = q.shift(box.hx - q.hx, 0);
-        if (q.ly < box.ly) q = q.shift(0, box.ly - q.ly); else if (q.hy > box.hy) q = q.shift(0, box.hy - q.hy);
-        int g = std::max(1, T_.mfgGrid);
-        q = Rect(q.lx / g * g, q.ly / g * g, (q.hx + g - 1) / g * g, (q.hy + g - 1) / g * g);
-        patch(q);
+      std::vector<Rect> u = v, nk;
+      u.insert(u.end(), P.begin(), P.end());
+      findNecks(u, mw, nk);
+      for (auto& q : nk) {
+        if (!ours(q)) continue;
+        // A block over the neck, long enough along the track to keep its own corners apart.
+        int e = mw - (L.horizontal ? q.w() : q.h()), f = std::max(0, mw - (L.horizontal ? q.h() : q.w()) + 1) / 2;
+        Rect b = L.horizontal ? q.bloat(e, f) : q.bloat(f, e);
+        patch(Rect(b.lx / grid * grid, b.ly / grid * grid, (b.hx + grid - 1) / grid * grid, (b.hy + grid - 1) / grid * grid));
       }
       if (L.minEnclosedArea > 0) {
         std::vector<std::vector<Rect>> hs;
-        findHoles(v, L.minEnclosedArea, hs);
-        for (auto& h : hs) { Rect q = Rect::empty(); for (auto& r : h) q.merge(r); patch(q); }
+        findHoles(u, L.minEnclosedArea, hs);
+        for (auto& h : hs) {
+          Rect q = Rect::empty();
+          bool o = false;
+          for (auto& r : h) { q.merge(r); o |= ours(r); }
+          if (!o) continue;
+          // At least a full width in both directions, so the patch overlaps the metal around it.
+          int e = std::max(0, mw - q.w() + 1) / 2, f = std::max(0, mw - q.h() + 1) / 2;
+          q = q.bloat(e, f);
+          patch(Rect(q.lx / grid * grid, q.ly / grid * grid, (q.hx + grid - 1) / grid * grid, (q.hy + grid - 1) / grid * grid));
+        }
       }
       if (v.size() == m) break;
-      fillNotches(l, v, patch);
+      fillNotches(l, v, P, patch);
     }
-    if (L.minArea <= 0) continue;
-    if (!havePins) { havePins = true; for (int p : N.pins) db_.pinShapes(p, ps); }
-    fixArea(l, v, ps, patch);
+    if (L.minArea > 0) fixArea(l, v, P, patch);
   }
 }
 
 // Extends metal that is smaller than the minimum area along its track.
 template <class F>
-void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<LShape>& ps, F&& patch) const {
+void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const {
   int64_t need = T_.rl(l).minArea;
   std::vector<int> uf(v.size());
   for (size_t i = 0; i < v.size(); i++) uf[i] = (int)i;
@@ -1023,7 +1021,7 @@ void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<LShape>& ps
     if (area >= need) continue;
     // Pins on the same layer add their own area.
     bool onPin = false;
-    for (auto& q : ps) if (q.layer == T_.routing[l] && q.r.touches(box) && q.r.area() + area >= need) onPin = true;
+    for (auto& q : pins) if (q.touches(box) && q.area() + area >= need) onPin = true;
     if (onPin) continue;
     const GL& g = G_[l];
     int grid = std::max(1, T_.mfgGrid);
@@ -1051,33 +1049,43 @@ void DRouter::fixArea(int l, std::vector<Rect>& v, const std::vector<LShape>& ps
 
 // Closes slots between shapes of the same net that are narrower than the spacing rule.
 template <class F>
-void DRouter::fillNotches(int l, std::vector<Rect>& v, F&& patch) const {
-  int sp = G_[l].sp, w = G_[l].w;
-  std::vector<Rect> s = v;
+void DRouter::fillNotches(int l, std::vector<Rect>& v, const std::vector<Rect>& pins, F&& patch) const {
+  const int sp = G_[l].sp, w = G_[l].w;
+  std::vector<std::pair<Rect, bool>> s;
+  for (auto& r : v) s.emplace_back(r, true);
+  for (auto& r : pins) s.emplace_back(r, false);
   std::sort(s.begin(), s.end());
+  // How far a patch reaches into a shape: a full width, or all of a narrow shape.
+  auto reach = [&](int d) { return d < 2 * w ? d : w; };
   size_t m = s.size();
   for (size_t i = 0; i < m; i++)
-    for (size_t j = i + 1; j < m && s[j].lx < s[i].hx + sp; j++) {
-      const Rect a = s[i], b = s[j];
+    for (size_t j = i + 1; j < m && s[j].first.lx < s[i].first.hx + sp; j++) {
+      if (!s[i].second && !s[j].second) continue;
+      const Rect a = s[i].first, b = s[j].first;
       int dx = gapX(a, b), dy = gapY(a, b);
       if ((dx == 0 && dy == 0) || (int64_t)dx * dx + (int64_t)dy * dy >= (int64_t)sp * sp) continue;
-      Rect g;
-      if (dy == 0) g = Rect(std::min(a.hx, b.hx), std::max(a.ly, b.ly), std::max(a.lx, b.lx), std::min(a.hy, b.hy));
-      else if (dx == 0) g = Rect(std::max(a.lx, b.lx), std::min(a.hy, b.hy), std::min(a.hx, b.hx), std::max(a.ly, b.ly));
-      else {
-        // Corner to corner: a block that overlaps both.
-        const Rect &L = a.lx < b.lx ? a : b, &R = a.lx < b.lx ? b : a;
-        g.lx = L.hx - w; g.hx = R.lx + w;
-        if (L.hy <= R.ly) { g.ly = L.hy - w; g.hy = R.ly + w; } else { g.ly = R.hy - w; g.hy = L.ly + w; }
-      }
+      Rect g(std::min(a.hx, b.hx), std::min(a.hy, b.hy), std::max(a.lx, b.lx), std::max(a.ly, b.ly));
+      if (dy == 0) std::swap(g.ly, g.hy);
+      if (dx == 0) std::swap(g.lx, g.hx);
       std::vector<Rect> c;
-      for (auto& q : v) if (q.touches(g)) c.push_back(q.intersect(g));
-      if (g.area() > 0 && unionArea(c) == g.area()) continue;
-      if (dx == 0 || dy == 0) {
-        // A very thin overlap would leave a sliver.
-        if (dy == 0 && g.h() < w) { g.ly = std::max(std::min(a.ly, b.ly), g.ly - (w - g.h())); g.hy = std::max(g.hy, g.ly + w); }
-        if (dx == 0 && g.w() < w) { g.lx = std::max(std::min(a.lx, b.lx), g.lx - (w - g.w())); g.hx = std::max(g.hx, g.lx + w); }
+      for (auto& q : v) if (q.touches(g)) c.push_back(q);
+      for (auto& q : pins) if (q.touches(g)) c.push_back(q);
+      if (coveredBy(g, c)) continue;
+      if (!s[i].second || !s[j].second) {
+        // Routes that a pin covers change nothing.
+        const Rect& r = s[i].second ? a : b;
+        if (coveredBy(r, pins)) continue;
       }
+      if (dy == 0) {
+        const Rect &L = a.hx <= b.lx ? a : b, &R = a.hx <= b.lx ? b : a;
+        g.lx = L.hx - reach(L.w()); g.hx = R.lx + reach(R.w());
+        // A very thin overlap would leave a sliver.
+        if (g.h() < w) { g.ly = std::max(std::min(a.ly, b.ly), g.ly - (w - g.h())); g.hy = std::max(g.hy, g.ly + w); }
+      } else if (dx == 0) {
+        const Rect &L = a.hy <= b.ly ? a : b, &R = a.hy <= b.ly ? b : a;
+        g.ly = L.hy - reach(L.h()); g.hy = R.ly + reach(R.h());
+        if (g.w() < w) { g.lx = std::max(std::min(a.lx, b.lx), g.lx - (w - g.w())); g.hx = std::max(g.hx, g.lx + w); }
+      } else g = g.bloat(w);  // corner to corner: a block that overlaps both
       patch(g);
     }
 }
