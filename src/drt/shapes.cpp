@@ -143,7 +143,11 @@ void checkDrc(const Db& db, const LayerShapes& F, const LayerShapes& R, std::vec
       if (!db.die.contains(a.r)) V.push_back({DrcViolation::OFF_DIE, (int)li, a.r, a.net, -1});
       int inPin = -1;  // metal that lies completely inside an own pin adds nothing
       auto inside = [&] {
-        if (inPin < 0) { inPin = 0; F.idx[li].query(a.r, [&](int k) { const DShape& q = F.s[li][k]; if (q.net == a.net && q.r.contains(a.r)) inPin = 1; }); }
+        if (inPin < 0) {
+          std::vector<Rect> c;
+          F.idx[li].query(a.r, [&](int k) { const DShape& q = F.s[li][k]; if (q.net == a.net) c.push_back(q.r); });
+          inPin = covered(a.r, c);
+        }
         return inPin == 1;
       };
       auto pair = [&](const DShape& b, bool fixed) {
