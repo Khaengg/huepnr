@@ -17,6 +17,10 @@ All library data was taken from
 the Apache License 2.0. The text is in the `LICENSE` file of each folder, and the copyright notices of
 the owners (Nangate Inc. and the SkyWater PDK Authors) are still at the top of the files that have one.
 
+The Nangate files belong to the release `PDKv1.3_v2010_12.Apache.CCL`, which was published through Si2. The Liberty
+and technology LEF files in it still have an older header that speaks of a licence agreement. That header is part of
+the public release and was left as it is.
+
 | File here | File there | Changed |
 |---|---|---|
 | `nangate45/gds`, `nangate45/lib`, `nangate45/LICENSE` | same names | no |
